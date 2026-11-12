@@ -18,6 +18,8 @@ Right column
 """
 from __future__ import annotations
 
+import csv
+import json
 import os
 import time
 from collections import deque
@@ -36,6 +38,8 @@ from ui.lockin_scan_panel import DEFAULT_SAVE_DIR, LockInScanPanel
 from ui.mcs2_panel import MCS2Panel
 
 MONITOR_HISTORY = 600          # samples kept in the live strip chart (~2 min at 5 Hz)
+#: Span the range selector opens on, in seconds of the most recent trace.
+RANGE_DEFAULT_S = 10.0
 #: The scan trace is plotted in MICROMETRES: a typical scan spans tens of um,
 #: which in mm is an axis full of 0.0500-style numbers. Positions travel in mm
 #: everywhere else (drivers, scan panel, saved files) and are converted only
@@ -139,6 +143,16 @@ class LockInMainWindow(QMainWindow):
         self.monitor_plot.setLabel("bottom", "Time", units="s")
         self.monitor_plot.showGrid(x=True, y=True, alpha=0.2)
         self.monitor_curve = self.monitor_plot.plot(pen=pg.mkPen("#37b24d", width=1))
+        # Time-range selector: two draggable handles bracketing the slice that
+        # "Save monitor" writes. Hidden until asked for, so it never gets in the
+        # way of a plain alignment check. ignoreBounds keeps it out of autorange.
+        self.monitor_region = pg.LinearRegionItem(
+            values=(0.0, 0.0), brush=pg.mkBrush(55, 178, 77, 40),
+            pen=pg.mkPen("#2f9e44", width=1))
+        self.monitor_region.setZValue(-10)
+        self.monitor_region.setVisible(False)
+        self.monitor_region.sigRegionChanged.connect(self._update_range_label)
+        self.monitor_plot.addItem(self.monitor_region, ignoreBounds=True)
         self.monitor_plot.setMinimumHeight(150)
         self.monitor_plot.setMaximumHeight(220)
         right.addWidget(self.monitor_plot, 1)
@@ -175,6 +189,25 @@ class LockInMainWindow(QMainWindow):
         self.btn_clear_monitor = QPushButton("Clear")
         self.btn_clear_monitor.clicked.connect(self._clear_monitor)
         row.addWidget(self.btn_clear_monitor)
+
+        self.chk_range = QCheckBox("Select range")
+        self.chk_range.setToolTip(
+            "Show two draggable handles on the live monitor. 'Save monitor' then "
+            "writes only the samples between them; with this off it writes the "
+            "whole buffer.")
+        self.chk_range.toggled.connect(self._on_range_toggled)
+        row.addWidget(self.chk_range)
+
+        self.btn_save_monitor = QPushButton("Save monitor")
+        self.btn_save_monitor.setToolTip(
+            "Write the live-monitor trace as <stamp>.<name>.monitor.csv + .json "
+            "in the scan panel's save folder.")
+        self.btn_save_monitor.clicked.connect(self._save_monitor)
+        row.addWidget(self.btn_save_monitor)
+
+        self.lbl_range = QLabel("")
+        self.lbl_range.setStyleSheet("color:#666; font-size:11px;")
+        row.addWidget(self.lbl_range)
 
         self.btn_export = QPushButton("Export plot")
         self.btn_export.setToolTip("Save the scan trace as a PNG next to the data")
@@ -238,6 +271,8 @@ class LockInMainWindow(QMainWindow):
         self._monitor_v.append(value)
         self.monitor_curve.setData(np.fromiter(self._monitor_t, dtype=float),
                                    np.fromiter(self._monitor_v, dtype=float))
+        if self.chk_range.isChecked():
+            self._update_range_label()
 
     def _on_position(self, position_mm: float) -> None:
         self.position_label.setText(f"{position_mm:.5f} mm")
@@ -247,10 +282,104 @@ class LockInMainWindow(QMainWindow):
         self._monitor_v.clear()
         self._monitor_t0 = time.time()
         self.monitor_curve.setData([], [])
+        self._update_range_label()
 
     def _resize_monitor_history(self, n: int) -> None:
         self._monitor_t = deque(self._monitor_t, maxlen=n)
         self._monitor_v = deque(self._monitor_v, maxlen=n)
+
+    # -- saving a slice of the strip chart ----------------------------------
+    def _monitor_arrays(self):
+        """The whole strip-chart buffer as (t_s, value) float arrays."""
+        return (np.fromiter(self._monitor_t, dtype=float),
+                np.fromiter(self._monitor_v, dtype=float))
+
+    def _selected_monitor(self):
+        """(t, v) inside the range selector, or the whole buffer when it is off."""
+        t, v = self._monitor_arrays()
+        if not self.chk_range.isChecked() or t.size == 0:
+            return t, v
+        lo, hi = sorted(float(x) for x in self.monitor_region.getRegion())
+        keep = (t >= lo) & (t <= hi)
+        return t[keep], v[keep]
+
+    def _on_range_toggled(self, on: bool) -> None:
+        self.monitor_region.setVisible(on)
+        if on:
+            times, _values = self._monitor_arrays()
+            if times.size:
+                # Open on the most recent RANGE_DEFAULT_S, clamped to the buffer.
+                hi = float(times[-1])
+                lo = max(float(times[0]), hi - RANGE_DEFAULT_S)
+                if hi <= lo:
+                    lo, hi = float(times[0]), float(times[-1])
+                self.monitor_region.setRegion((lo, hi))
+        self._update_range_label()
+
+    def _update_range_label(self, *_a) -> None:
+        if not self.chk_range.isChecked():
+            self.lbl_range.setText("")
+            return
+        times, values = self._selected_monitor()
+        if times.size == 0:
+            self.lbl_range.setText("range: no samples")
+            return
+        unit = self.lockin_panel.channel_unit
+        finite = values[np.isfinite(values)]
+        stats = ""
+        if finite.size:
+            stats = (f"  \u00b7  mean {format_value(float(finite.mean()), unit)}"
+                     f"  \u00b7  \u03c3 {format_value(float(finite.std()), unit)}")
+        self.lbl_range.setText(
+            f"range {times[0]:.1f}\u2013{times[-1]:.1f} s  \u00b7  "
+            f"{times.size} pts" + stats)
+
+    def _save_monitor(self) -> None:
+        """Write the live-monitor trace to disk.
+
+        Same folder, timestamp and naming as LockInScanPanel.save, so a monitor
+        trace lands beside the scans it belongs to. `time_s` is seconds since the
+        monitor was last cleared, which is only meaningful together with the
+        absolute `t_zero_*` fields in the JSON sidecar.
+        """
+        times, values = self._selected_monitor()
+        if times.size == 0:
+            self._set_status("nothing to save: no samples in the monitor"
+                             + (" range" if self.chk_range.isChecked() else " buffer"))
+            return
+        save_dir = self.scan_panel.edit_save_dir.text().strip() or self.save_dir
+        name = self.scan_panel.edit_filename.text().strip() or "lockin_scan"
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        stem = os.path.join(save_dir, f"{stamp}.{name}.monitor")
+        finite = values[np.isfinite(values)]
+        poll_ms = self.lockin_panel.monitor_timer.interval()
+        meta = {
+            "channel": self.lockin_panel.channel,
+            "unit": self.lockin_panel.channel_unit,
+            "t_zero_iso": datetime.fromtimestamp(self._monitor_t0).isoformat(),
+            "t_zero_epoch_s": float(self._monitor_t0),
+            "range_s": [float(times[0]), float(times[-1])],
+            "range_selected": bool(self.chk_range.isChecked()),
+            "n_samples": int(times.size),
+            "poll_interval_s": poll_ms / 1000.0 if poll_ms else None,
+            "buffer_points": int(self.spin_history.value()),
+            "mean": float(finite.mean()) if finite.size else None,
+            "std": float(finite.std()) if finite.size else None,
+            "saved_at": stamp,
+        }
+        try:
+            os.makedirs(save_dir, exist_ok=True)
+            with open(stem + ".csv", "w", newline="") as f:
+                writer = csv.writer(f)
+                writer.writerow(["time_s", "value"])
+                writer.writerows(zip(times.tolist(), values.tolist()))
+            with open(stem + ".json", "w") as f:
+                json.dump(meta, f, indent=2, default=str)
+        except Exception as e:  # noqa: BLE001
+            self._set_status(f"monitor save failed: {e}")
+            return
+        self._set_status(f"saved {os.path.basename(stem)}.csv/.json "
+                         f"({times.size} pts)")
 
     # -- scan trace ----------------------------------------------------------
     def _on_scan_running(self, running: bool) -> None:
