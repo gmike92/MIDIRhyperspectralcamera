@@ -74,12 +74,16 @@ controllers, can be scanned to acquire a hypercube at every (Z, angle) point.
 - **TWINS** (SmarAct SCU3D wedge) tab with a live 1-D interferogram scan.
 
 **Extended-resolution measurement (Measure tab)**
-- Scans the TWINS wedge once per **motor configuration**: each of the three
-  Thorlabs motors has an *Out* (optic clear of the beam) and an *In* (z1/z2/z3)
-  position, defined once and remembered; seven configurations (none, M1, M2,
-  M3, M1+M3, M2+M3, M1+M2+M3) are acquired in order.
-- Every configuration is saved as its own `.npz` (raw interferogram cube,
-  measured wedge positions, motor positions, metadata) as soon as it finishes.
+- Scans the TWINS wedge over **one or more ranges** (Start/Stop/Steps blocks,
+  "+ Add range", "Here" buttons as in the lock-in app's Scan tab) once per
+  **motor configuration**: each of the three Thorlabs motors has an *Out*
+  (optic clear of the beam) and an *In* (z1/z2/z3) position, defined once and
+  remembered; seven configurations (none, M1, M2, M3, M1+M3, M2+M3, M1+M2+M3)
+  are acquired in order, every range swept while the optics stay put.
+- Every sweep is saved as its own `.npz` (raw interferogram cube, measured
+  wedge positions, motor positions, metadata) as soon as it finishes, named
+  `<stamp>.<filename>_<tag>[_r<k>].npz` with the lock-in plate tags (`_none`,
+  `_6mm`, ..., `_6_13_19mm`) and `_r1`, `_r2`, ... when there are several ranges.
 - **HyperViewer** (`view_hyperspectral.py`): λ-scrub / peak-λ / peak-intensity /
   SAM / **continuum-line** maps, per-pixel spectra, colormaps, for saved cubes.
 
