@@ -1,16 +1,23 @@
-"""Stage control panels for the GUI: Thorlabs motors + TWINS (SmarAct).
+"""Stage control panels for the GUI: Thorlabs plate motors + TWINS (SmarAct).
 
 Connect and manual jog/move for every stage. Blocking operations (connect,
 home, move) run in background threads so the UI never freezes; position is
 polled on a timer. A "Simulate" checkbox lets you exercise the controls with
 no hardware (default ON until the stages are wired up).
 
-Thorlabs motors: THREE identical MTS50-Z8 stages, each on its own KDC101.
-The controllers are told apart only by serial number, so every motor has its
-own serial field (pre-filled from THORLABS_MOTORS below) and is pinned to it on
-connect; on auto-pick (empty serial) the serials of the other motors and of
-any other K-Cube on the PC (OTHER_KINESIS_SERIALS) are excluded so two drivers
-can never open the same controller.
+Thorlabs motors: THREE identical MTS50-Z8 stages, each on its own KDC101,
+driven by `PlateStagesPanel` (ui/plate_stages_panel.py) -- the SAME panel as
+the lock-in app (main_lockin.py, branch LIA_mcs2): one serial field per motor,
+remembered per PC; Connect all / Home all / Stop all on one worker thread;
+per-motor connect, home, go-to and jog. Its driver is
+`instruments/kinesis_stage.py` (also from the lock-in app): a port lock keeps
+the 500 ms position poll from interleaving with a blocking home / move, and a
+failed connect reports its reason in the status line (`last_error`).
+
+`StagesPanel` composes that panel with the TWINS group and exposes what the
+rest of the app expects: ``motors`` (the three KinesisStage drivers, in order),
+``thorlabs_group`` (the widget for the tab), ``twins`` / ``twins_ctl`` /
+``twins_group``, ``freeze()`` and ``shutdown()``.
 
 The actual TWINS interferogram scan (sweep stage + read camera ROI -> spectrum)
 lives in its own panel; this one covers the connections + manual control.
@@ -21,31 +28,17 @@ import threading
 
 from PyQt6 import QtCore
 from PyQt6.QtWidgets import (
-    QCheckBox, QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel, QLineEdit,
-    QPushButton, QVBoxLayout, QWidget,
+    QCheckBox, QDoubleSpinBox, QGroupBox, QHBoxLayout, QLabel, QPushButton,
+    QVBoxLayout, QWidget,
 )
 
-from instruments.stage_driver import KinesisStage
 from instruments.twins_stage import TwinsStage, TRAVEL_MIN_MM, TRAVEL_MAX_MM
-
-# (label, KDC101 serial number) for each of the three MTS50-Z8 motors. These
-# are only the FIRST-RUN defaults: the serial typed in the panel is remembered
-# per PC (QSettings "MIR_CAMERA/Stages", same store as the other panels) and
-# restored at the next start. An empty serial means "first free Thorlabs
-# device" (the other motors' serials and OTHER_KINESIS_SERIALS are excluded).
-THORLABS_MOTORS = [
-    ("Motor 1", ""),
-    ("Motor 2", ""),
-    ("Motor 3", ""),
-]
-THORLABS_STAGE_NAME = "MTS50-Z8"
-# Other Thorlabs K-Cubes that may be plugged into this PC (not driven by this
-# app): never auto-picked for a motor.
-OTHER_KINESIS_SERIALS: list = []
+from ui.plate_stages_panel import PlateStagesPanel
 
 
 class StageController(QtCore.QObject):
-    """Wraps a stage driver; runs blocking ops on a thread, emits updates."""
+    """Wraps a stage driver; runs blocking ops on a thread, emits updates.
+    (Used for the TWINS stage; the plate motors use ui/device_controller.py.)"""
 
     status = QtCore.pyqtSignal(str)
     position = QtCore.pyqtSignal(str)
@@ -97,8 +90,8 @@ class StageController(QtCore.QObject):
 
 
 class StagesPanel(QWidget):
-    """Owns the Thorlabs-motor and TWINS-stage drivers, controllers and the
-    position-poll timer. The control groups (``thorlabs_group``,
+    """Owns the plate-motor panel and the TWINS-stage driver, controller and
+    position-poll timer. The control widgets (``thorlabs_group``,
     ``twins_group``) are exposed so they can be placed into separate tabs;
     this widget itself stays hidden and just keeps the timer/threads alive.
     """
@@ -106,15 +99,13 @@ class StagesPanel(QWidget):
     def __init__(self) -> None:
         super().__init__()
         # Three identical Thorlabs motors (MTS50-Z8 on KDC101), told apart by
-        # serial number. Serials are remembered across runs.
-        self._settings = QtCore.QSettings("MIR_CAMERA", "Stages")
-        self.motors = [
-            KinesisStage(serial=self._load_motor_serial(i, default) or None,
-                         stage_name=THORLABS_STAGE_NAME, name=label)
-            for i, (label, default) in enumerate(THORLABS_MOTORS)]
-        self.motor_ctls = [
-            StageController(m, lambda d: f"{d.get_position_mm():.4f} mm")
-            for m in self.motors]
+        # serial number: the lock-in app's panel, used as is. It owns its own
+        # drivers, DeviceControllers and 500 ms poll timer.
+        self.plates = PlateStagesPanel()
+        self.motors = self.plates.motors            # [KinesisStage] x 3, in order
+        self.motor_ctls = self.plates.ctls          # [DeviceController] x 3
+        self.thorlabs_group = self.plates           # the widget for the tab
+        self.sig_status = self.plates.sig_status    # panel-level messages (window status bar)
         # Motor 1 doubles as the "delay" axis the Measure panel's Z-scan drives.
         self.delay = self.motors[0]
         self.delay_ctl = self.motor_ctls[0]
@@ -122,170 +113,11 @@ class StagesPanel(QWidget):
         self.twins = TwinsStage()
         self.twins_ctl = StageController(
             self.twins, lambda d: f"{d.get_position():.4f} mm")
-
-        self._mw = []                       # per-motor widget dicts
-        self.motor_groups = [self._build_motor_group(i) for i in range(len(self.motors))]
-        self.thorlabs_group = self._build_thorlabs_group()
         self.twins_group = self._build_twins_group()
 
         self.timer = QtCore.QTimer(self)
         self.timer.timeout.connect(self._poll)
         self.timer.start(500)
-
-    # -- Thorlabs motors (KDC101 + MTS50-Z8, mm) -----------------------------
-    def _build_thorlabs_group(self) -> QWidget:
-        """Container stacking the three motor groups (one tab)."""
-        w = QWidget()
-        v = QVBoxLayout(w)
-        v.setContentsMargins(0, 0, 0, 0)
-        for g in self.motor_groups:
-            v.addWidget(g)
-        v.addStretch(1)
-        return w
-
-    def _build_motor_group(self, i: int) -> QGroupBox:
-        drv, ctl = self.motors[i], self.motor_ctls[i]
-        g = QGroupBox(f"{drv.name} ({drv.stage_name}, mm)")
-        v = QVBoxLayout(g)
-        w = {}
-
-        ser = QHBoxLayout()
-        ser.addWidget(QLabel("Serial"))
-        w["serial"] = QLineEdit(drv.preferred_serial or "")
-        w["serial"].setPlaceholderText("KDC101 serial (empty = first free)")
-        w["serial"].setToolTip("Serial number printed on this motor's KDC101. "
-                               "Three identical motors are told apart only by it.")
-        # Remember the serial as soon as it is edited (and again on connect).
-        w["serial"].editingFinished.connect(lambda i=i: self._save_motor_serial(i))
-        ser.addWidget(w["serial"])
-        v.addLayout(ser)
-
-        w["sim"] = QCheckBox("Simulate (no hardware)")
-        w["sim"].setChecked(True)
-        v.addWidget(w["sim"])
-
-        row = QHBoxLayout()
-        w["connect"] = QPushButton("Connect")
-        w["connect"].clicked.connect(lambda _=False, i=i: self._motor_connect(i))
-        w["home"] = QPushButton("Home")
-        w["home"].clicked.connect(lambda _=False, i=i: ctl.run(drv.home, "homed"))
-        row.addWidget(w["connect"])
-        row.addWidget(w["home"])
-        v.addLayout(row)
-
-        w["pos"] = QLabel("-- mm")
-        w["pos"].setStyleSheet("font-weight:600;")
-        v.addWidget(w["pos"])
-
-        go = QHBoxLayout()
-        go.addWidget(QLabel("Go to"))
-        w["goto"] = QDoubleSpinBox()
-        w["goto"].setRange(0.0, drv.travel_mm)
-        w["goto"].setDecimals(4)
-        w["goto"].setSingleStep(0.1)
-        w["goto"].setSuffix(" mm")
-        w["goto"].setToolTip(f"Travel 0 .. {drv.travel_mm:g} mm")
-        go.addWidget(w["goto"])
-        w["go"] = QPushButton("Go")
-        w["go"].clicked.connect(lambda _=False, i=i: self._motor_goto(i))
-        go.addWidget(w["go"])
-        v.addLayout(go)
-
-        jog = QHBoxLayout()
-        jog.addWidget(QLabel("Jog"))
-        w["step"] = QDoubleSpinBox()
-        w["step"].setRange(0.0, drv.travel_mm)
-        w["step"].setDecimals(4)
-        w["step"].setSingleStep(0.01)
-        w["step"].setValue(0.1)
-        w["step"].setSuffix(" mm")
-        jog.addWidget(w["step"])
-        w["minus"] = QPushButton("-")
-        w["minus"].setFixedWidth(32)
-        w["minus"].clicked.connect(lambda _=False, i=i: self._motor_jog(i, -1.0))
-        w["plus"] = QPushButton("+")
-        w["plus"].setFixedWidth(32)
-        w["plus"].clicked.connect(lambda _=False, i=i: self._motor_jog(i, +1.0))
-        jog.addWidget(w["minus"])
-        jog.addWidget(w["plus"])
-        v.addLayout(jog)
-
-        w["status"] = QLabel("offline")
-        w["status"].setStyleSheet("color:#888; font-size:11px;")
-        w["status"].setWordWrap(True)
-        v.addWidget(w["status"])
-
-        self._mw.append(w)
-        ctl.position.connect(w["pos"].setText)
-        ctl.status.connect(w["status"].setText)
-        ctl.busy_changed.connect(lambda *_, i=i: self._refresh_motor(i))
-        self._refresh_motor(i)
-        return g
-
-    def _motor_serial(self, i: int) -> str:
-        return self._mw[i]["serial"].text().strip()
-
-    def _load_motor_serial(self, i: int, default: str = "") -> str:
-        return str(self._settings.value(f"motor{i}/serial", default, type=str)).strip()
-
-    def _save_motor_serial(self, i: int) -> None:
-        self._settings.setValue(f"motor{i}/serial", self._motor_serial(i))
-        self._settings.sync()
-
-    def _motor_connect(self, i: int) -> None:
-        drv, ctl, w = self.motors[i], self.motor_ctls[i], self._mw[i]
-        if drv.is_connected:
-            ctl.run(drv.disconnect, "disconnected")
-            return
-        sim = w["sim"].isChecked()
-        serial = self._motor_serial(i) or None
-        drv.preferred_serial = serial
-        self._save_motor_serial(i)
-        # Never let an auto-pick grab another motor's KDC101 (or any other
-        # K-Cube on the PC): exclude their serials and whatever is already open.
-        others = [self._motor_serial(j) for j in range(len(self.motors)) if j != i]
-        others += [m.serial for m in self.motors if m.is_connected and m is not drv]
-        others += list(OTHER_KINESIS_SERIALS)
-
-        def _connect():
-            if not drv.connect(serial=serial, simulate=sim, exclude=others):
-                raise RuntimeError(
-                    f"no Thorlabs device for {drv.name}"
-                    + (f" (serial {serial})" if serial else "") + " -- see console")
-
-        ctl.run(_connect, lambda: f"connected via {drv.backend} (serial {drv.serial})")
-
-    def _motor_goto(self, i: int) -> None:
-        drv, ctl, w = self.motors[i], self.motor_ctls[i], self._mw[i]
-        target = w["goto"].value()
-
-        def _move():
-            if not drv.move_to_mm(target):
-                raise RuntimeError("move refused (not homed or outside travel)")
-
-        ctl.run(_move, f"moved to {target:.4f} mm")
-
-    def _motor_jog(self, i: int, sign: float) -> None:
-        drv, ctl, w = self.motors[i], self.motor_ctls[i], self._mw[i]
-        delta = sign * w["step"].value()
-
-        def _move():
-            if not drv.move_relative_mm(delta):
-                raise RuntimeError("move refused (not homed or outside travel)")
-
-        ctl.run(_move, f"jogged {delta:+.4f} mm")
-
-    def _refresh_motor(self, i: int) -> None:
-        drv, ctl, w = self.motors[i], self.motor_ctls[i], self._mw[i]
-        conn, busy = drv.is_connected, ctl.busy
-        w["connect"].setText("Disconnect" if conn else "Connect")
-        w["connect"].setEnabled(not busy)
-        w["sim"].setEnabled(not conn and not busy)
-        w["serial"].setEnabled(not conn and not busy)
-        for key in ("home", "go", "minus", "plus", "goto", "step"):
-            w[key].setEnabled(conn and not busy)
-        if not conn:
-            w["pos"].setText("-- mm")
 
     # -- TWINS (SmarAct) stage ----------------------------------------------
     def _build_twins_group(self) -> QGroupBox:
@@ -387,24 +219,25 @@ class StagesPanel(QWidget):
             self.t_pos.setText("-- mm")
 
     def _poll(self) -> None:
-        for ctl in self.motor_ctls:
-            ctl.poll()
+        # The plate motors are polled by PlateStagesPanel's own timer.
         self.twins_ctl.poll()
 
     def freeze(self, frozen: bool) -> None:
         """Pause position polling and lock the manual controls during a Measure
-        scan that drives the stages from its own thread (avoids DLL contention)."""
+        scan that drives the stages from its own thread (avoids DLL contention).
+        The plates must not move while a scan is being recorded."""
         if frozen:
             self.timer.stop()
         else:
             self.timer.start(500)
-        self.thorlabs_group.setEnabled(not frozen)
+        self.plates.freeze(frozen)
         self.twins_group.setEnabled(not frozen)
 
     def shutdown(self) -> None:
-        for drv in (*self.motors, self.twins):
-            try:
-                if drv.is_connected:
-                    drv.disconnect()
-            except Exception:  # noqa: BLE001
-                pass
+        self.timer.stop()
+        self.plates.shutdown()
+        try:
+            if self.twins.is_connected:
+                self.twins.disconnect()
+        except Exception:  # noqa: BLE001
+            pass

@@ -66,9 +66,11 @@ controllers, can be scanned to acquire a hypercube at every (Z, angle) point.
 - FPGA/board + FPA temperature readout (serial-over-GigE), NUC/BPR correction.
 
 **Stages**
-- **Thorlabs Motors** tab: three MTS50-Z8 stages on KDC101 K-Cubes (told apart by
-  serial number, remembered per PC) — connect / home / go-to / jog, each with a
-  no-hardware "Simulate" mode.
+- **Plate stages** tab: three MTS50-Z8 stages on KDC101 K-Cubes (told apart by
+  serial number, remembered per PC) — **Connect all / Home all / Stop all**, plus
+  connect / home / go-to / jog per motor, each with a no-hardware "Simulate"
+  mode. Same panel and driver as the lock-in app (`ui/plate_stages_panel.py`,
+  `instruments/kinesis_stage.py`).
 - **TWINS** (SmarAct SCU3D wedge) tab with a live 1-D interferogram scan.
 
 **Extended-resolution measurement (Measure tab)**
@@ -101,12 +103,15 @@ controllers, can be scanned to acquire a hypercube at every (Z, angle) point.
     factory.py            create_camera(mode)
   ui/
     main_window.py        orchestrator: live view, controls, background, ROI, save
-    stages.py             Thorlabs motors + TWINS control panels
+    stages.py             TWINS control panel + the plate-stages panel below
+    plate_stages_panel.py three Thorlabs plate motors (from the lock-in app)
+    device_controller.py  worker-thread wrapper the plate panel uses
     twins_scan.py         live 1-D TWINS interferogram scan
     measure_extended.py   the extended-resolution experiment (Measure tab)
     measure_hyperspectral.py  HyperViewer + live interferogram plot
   instruments/          drivers + shared DSP
-    stage_driver.py       Thorlabs KDC101 linear stages (KinesisStage, mm)
+    kinesis_stage.py      Thorlabs KDC101 linear stages (KinesisStage, mm; from the lock-in app)
+    stage_driver.py       older copy of the same driver + DelayStage (unused by the GUI)
     twins_stage.py        NIREOS TWINS SmarAct SCU3D driver
     subtwinslv.py         step-scan engine (scan / scan_cube)
     hyperspectral.py      2-D per-pixel DFT (compute_hyperspectral)
@@ -161,7 +166,7 @@ lives, and *how to find the right value for your rig*. You can run
 
 The rig has **three identical KDC101 K-Cube controllers**, one per MTS50-Z8
 motor. They are told apart only by serial number: type each motor's serial in
-its field on the Thorlabs Motors tab once — it is remembered per PC (QSettings
+its field on the Plate stages tab once — it is remembered per PC (QSettings
 `MIR_CAMERA/Stages`) and restored at the next start. First-run defaults live in
 `THORLABS_MOTORS` in `ui/stages.py`. An empty field auto-picks the first free
 K-Cube, skipping the other motors' serials and any serial listed in

@@ -102,8 +102,12 @@ class MainWindow(QMainWindow):
             # self._build_correction_group(),
             self._build_save_group(),
         ]), "Camera")
+        # The lock-in app's plate-stages panel (three KDC101 motors); its
+        # panel-level messages (connect all / errors) go to the status bar.
         controls_tabs.addTab(
-            self._make_tab([self.stages_panel.thorlabs_group]), "Thorlabs Motors")
+            self._make_tab([self.stages_panel.thorlabs_group]), "Plate stages")
+        self.stages_panel.sig_status.connect(
+            lambda msg: self.statusBar().showMessage(msg, 8000))
         self.twins_scan_panel = TwinsScanPanel(
             self.stages_panel.twins_ctl,
             frame_source=lambda: self.latest_frame,
