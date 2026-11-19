@@ -14,6 +14,9 @@ every wedge step. Each configuration is saved to its own .npz (raw
 interferogram cube + measured wedge positions + motor positions) as soon as it
 finishes, so an aborted run keeps everything acquired so far. No spectrum is
 computed here: the per-configuration interferograms are combined offline.
+The files carry the same plate tag as the lock-in app (`..._none`,
+`..._6mm`, ..., `..._6_13_19mm`), so the runs of the two apps line up
+configuration by configuration.
 
     1  none       all three motors Out
     2  M1         motor 1 at z1
@@ -46,15 +49,19 @@ from ui.measure_hyperspectral import (
     LiveInterferogram, _free_gb, LOW_DISK_WARN_GB, LOW_DISK_ABORT_GB,
 )
 
-# The configurations, in acquisition order: (label, which motors are IN).
+# The configurations, in acquisition order: (label, which motors are IN,
+# filename tag). Same set, order and tags as PLATE_CONFIGURATIONS of the
+# lock-in app: the tag names the plate thicknesses standing in the beam
+# (motor 1 = 6 mm, motor 2 = 13 mm, motor 3 = 19 mm), so a filename says what
+# produced it without a lookup table.
 CONFIGURATIONS = [
-    ("none  (all motors out)", (False, False, False)),
-    ("M1  (z1)", (True, False, False)),
-    ("M2  (z2)", (False, True, False)),
-    ("M3  (z3)", (False, False, True)),
-    ("M1 + M3  (z1, z3)", (True, False, True)),
-    ("M2 + M3  (z2, z3)", (False, True, True)),
-    ("M1 + M2 + M3  (z1, z2, z3)", (True, True, True)),
+    ("none  (all motors out)", (False, False, False), "none"),
+    ("M1  (z1, 6 mm)", (True, False, False), "6mm"),
+    ("M2  (z2, 13 mm)", (False, True, False), "13mm"),
+    ("M3  (z3, 19 mm)", (False, False, True), "19mm"),
+    ("M1 + M3  (z1, z3; 6 + 19 mm)", (True, False, True), "6_19mm"),
+    ("M2 + M3  (z2, z3; 13 + 19 mm)", (False, True, True), "13_19mm"),
+    ("M1 + M2 + M3  (z1, z2, z3; 6 + 13 + 19 mm)", (True, True, True), "6_13_19mm"),
 ]
 N_MOTORS = 3
 
@@ -167,8 +174,8 @@ class MeasurePanel(QWidget):
         g = QGroupBox("Configurations (acquired in this order)")
         v = QVBoxLayout(g)
         self.chk_cfg = []
-        for k, (label, _mask) in enumerate(CONFIGURATIONS):
-            chk = QCheckBox(f"{k + 1}.  {label}")
+        for k, (label, _mask, tag) in enumerate(CONFIGURATIONS):
+            chk = QCheckBox(f"{k + 1}.  {label}    →  _{tag}")
             chk.setChecked(True)
             chk.toggled.connect(self._update_config_label)
             v.addWidget(chk)
@@ -208,8 +215,10 @@ class MeasurePanel(QWidget):
         v.addLayout(row_dir)
         row4 = QHBoxLayout()
         self.edit_filename = QLineEdit("extended")
-        self.edit_filename.setToolTip("Base filename; configuration k is saved as "
-                                      "<date>.<filename>_c<k>.npz in the run folder.")
+        self.edit_filename.setToolTip("Base filename; each configuration is saved as "
+                                      "<date>.<filename>_<tag>.npz in the run folder "
+                                      "(tag = none, 6mm, 13mm, 19mm, 6_19mm, 13_19mm, "
+                                      "6_13_19mm).")
         row4.addWidget(QLabel("Filename")); row4.addWidget(self.edit_filename, 1)
         v.addLayout(row4)
         self.progress = QProgressBar(); v.addWidget(self.progress)
@@ -259,8 +268,8 @@ class MeasurePanel(QWidget):
         self._update_config_label()
 
     def _selected_configs(self) -> list:
-        """[(index, label, in_mask), ...] for the ticked configurations, in order."""
-        return [(k, label, mask) for k, (label, mask) in enumerate(CONFIGURATIONS)
+        """[(index, label, in_mask, tag), ...] for the ticked configurations, in order."""
+        return [(k, label, mask, tag) for k, (label, mask, tag) in enumerate(CONFIGURATIONS)
                 if self.chk_cfg[k].isChecked()]
 
     def _update_config_label(self) -> None:
@@ -357,8 +366,8 @@ class MeasurePanel(QWidget):
             motor_names=[m.name for m in motors],
             motor_serials=[m.serial for m in motors],
             motor_out_mm=list(params["out"]), motor_in_mm=list(params["z"]),
-            configurations=[dict(index=k + 1, label=label, motors_in=list(mask))
-                            for k, label, mask in configs],
+            configurations=[dict(index=k + 1, label=label, tag=tag, motors_in=list(mask))
+                            for k, label, mask, tag in configs],
             filename=self._save_fname,
         )
         camera_folder = self._measure_dir()
@@ -466,7 +475,7 @@ class MeasurePanel(QWidget):
                     m.home()
 
             total = len(p["configs"])
-            for k, (idx, label, mask) in enumerate(p["configs"]):
+            for k, (idx, label, mask, tag) in enumerate(p["configs"]):
                 self._wait_if_paused()
                 if self._abort:
                     break
@@ -488,7 +497,7 @@ class MeasurePanel(QWidget):
                     status_cb=lambda m: self.sig_status.emit(m))
                 if datacube is None or len(positions) < 3:
                     continue
-                res = dict(index=idx, label=label, motors_in=list(mask),
+                res = dict(index=idx, label=label, tag=tag, motors_in=list(mask),
                            motor_targets_mm=list(targets), motor_positions_mm=list(actual),
                            positions=np.asarray(positions, dtype=float),
                            datacube=np.asarray(datacube))
@@ -522,13 +531,15 @@ class MeasurePanel(QWidget):
 
     # -- saving --------------------------------------------------------------
     def _save_config_npz(self, res: dict) -> str:
-        """One configuration -> <run-stamp>.<filename>_c<k>.npz in the run folder."""
+        """One configuration -> <run-stamp>.<filename>_<tag>.npz in the run
+        folder, e.g. 20261119_142530.extended_6_19mm.npz (same tags as the
+        lock-in app)."""
         stem = os.path.join(self._run_folder,
-                            f"{self._run_stamp}.{self._save_fname}_c{res['index'] + 1}")
+                            f"{self._run_stamp}.{self._save_fname}_{res['tag']}")
         datacube = np.asarray(res["datacube"])
         meta = dict(self._scan_meta or {})
         meta.update(config_index=res["index"] + 1, config_label=res["label"],
-                    motors_in=list(res["motors_in"]),
+                    config_tag=res["tag"], motors_in=list(res["motors_in"]),
                     motor_targets_mm=[float(v) for v in res["motor_targets_mm"]],
                     motor_positions_mm=[float(v) for v in res["motor_positions_mm"]],
                     n_positions=int(datacube.shape[0]), cube_shape=list(datacube.shape),
@@ -541,6 +552,7 @@ class MeasurePanel(QWidget):
             roi_mean=datacube.reshape(datacube.shape[0], -1).mean(axis=1),
             config_index=int(res["index"] + 1),
             config_label=str(res["label"]),
+            config_tag=str(res["tag"]),
             motors_in=np.asarray(res["motors_in"], bool),
             motor_targets_mm=np.asarray(res["motor_targets_mm"], float),
             motor_positions_mm=np.asarray(res["motor_positions_mm"], float),
@@ -558,7 +570,7 @@ class MeasurePanel(QWidget):
             run_folder=self._run_folder,
             n_acquired=len(results), aborted=bool(self._abort),
             files=[os.path.basename(r.get("path", "")) for r in results],
-            acquired=[dict(config_index=r["index"] + 1, label=r["label"],
+            acquired=[dict(config_index=r["index"] + 1, label=r["label"], tag=r["tag"],
                            motor_positions_mm=[float(v) for v in r["motor_positions_mm"]],
                            n_positions=int(len(r["positions"])))
                       for r in results],
