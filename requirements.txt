@@ -8,7 +8,10 @@ pandas
 Pillow
 loguru
 # Optional, only for the real hardware (NOT needed for `--mode mock`):
-#  - Hamamatsu DCAM-API + dcamapi runtime   (Orca Flash camera)
+#  - Thorlabs Scientific Camera SDK: `pip install` the thorlabs_tsi_sdk package
+#      (thorlabs_tsi_camera_python_sdk_package.zip from the SDK); the native
+#      DLLs ship inside the package      (Thorlabs camera, camera/thorcam_camera.py)
+#  - Hamamatsu DCAM-API + dcamapi runtime   (Orca Flash camera, --mode orca)
 #      driven through camera/hamamatsu_backend.py -> ../Hamamatsu_ScopeFoundry/CameraDevice.py
 #  - SmarAct MCS2 SDK  (smaract.ctl / SmarActCTL.dll)   (TWINS wedge, SLC-2460)
 #      pip package: `smaract` (from the SmarAct MCS2 software installer)

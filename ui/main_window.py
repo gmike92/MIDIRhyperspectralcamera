@@ -40,7 +40,7 @@ class MainWindow(QMainWindow):
         self,
         frame_queue,
         control_queue,
-        initial_mode: str = "orca",
+        initial_mode: str = "thorcam",
         shared_frame_name: str = "",
         shared_frame_shape: tuple[int, int] = (0, 0),
     ):
@@ -55,7 +55,7 @@ class MainWindow(QMainWindow):
             self.shared_frame_handle = shared_memory.SharedMemory(name=shared_frame_name)
             self.shared_frame = np.ndarray(self.shared_frame_shape, dtype=np.uint16, buffer=self.shared_frame_handle.buf)
 
-        self.setWindowTitle("Hyperspectral Camera — Hamamatsu Orca + TWINS (SmarAct MCS2)")
+        self.setWindowTitle("Hyperspectral Camera — Thorlabs ThorCam + TWINS (SmarAct MCS2)")
         self._fit_to_screen(1280, 820)
 
         self.background_frame = None
@@ -66,7 +66,7 @@ class MainWindow(QMainWindow):
         self.latest_frame = None
         self.latest_status = {}        # most recent camera status (for metadata)
         self.last_display_frame = None
-        self._display_levels = (0.0, 65535.0)   # Orca is 16-bit
+        self._display_levels = (0.0, 65535.0)   # frames are uint16 (Thorlabs: 10..16-bit data)
         self.profile_pixel = None  # (row, col) for X/Y profiles; None = center
         self.save_dir = r"C:\CAMERA"
         self.save_filename = "filename"
@@ -332,12 +332,12 @@ class MainWindow(QMainWindow):
             layout.addWidget(_w)
 
         self.mode_combo = QComboBox()
-        self.mode_combo.addItems(["orca", "irc806", "mock", "auto"])
+        self.mode_combo.addItems(["thorcam", "orca", "irc806", "mock", "auto"])
         self.mode_combo.setCurrentText(self.current_mode)
         layout.addWidget(QLabel("Connection mode"))
         layout.addWidget(self.mode_combo)
 
-        # Exposure time. The Orca sCMOS supports a wide exposure range; the UI
+        # Exposure time. The camera reports its own limits (status); the UI
         # spans 0.01..1000 ms. keyboardTracking(False) means a typed value is sent
         # to the camera only when the edit is FINISHED (Enter or focus leaves the
         # box), not on every keystroke -- typing "250" no longer walks the camera
@@ -904,7 +904,8 @@ class MainWindow(QMainWindow):
 
         # (Camera ROI is driven from the live-view box + Apply, not from status.)
 
-        # Orca sensor temperature (°C via DCAM). NaN -> "--".
+        # Sensor temperature (°C; the Orca reports it via DCAM, the Thorlabs
+        # TSI SDK does not). NaN -> "--".
         board = float(status.get("board_temp_c", float("nan")))
         b_txt = f"{board:.1f} °C" if board == board else "-- °C"
         self.temp_value_label.setText(f"Sensor: {b_txt}")

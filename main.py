@@ -14,14 +14,15 @@ from worker_camera import camera_worker
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Hyperspectral camera live viewer (Hamamatsu Orca + TWINS/SmarAct MCS2)")
+        description="Hyperspectral camera live viewer (Thorlabs ThorCam + TWINS/SmarAct MCS2)")
     parser.add_argument(
         "--mode",
-        choices=("auto", "orca", "irc806", "mock"),
-        default="orca",
-        help="Camera backend (orca = Hamamatsu Orca Flash via DCAM; "
+        choices=("auto", "thorcam", "orca", "irc806", "mock"),
+        default="thorcam",
+        help="Camera backend (thorcam = Thorlabs scientific camera via the TSI SDK; "
+             "orca = Hamamatsu Orca Flash via DCAM; "
              "irc806 = IRCameras IRC806 via Pleora eBUS; "
-             "mock = synthetic beam; auto = try orca then fall back to mock). "
+             "mock = synthetic beam; auto = try thorcam then fall back to mock). "
              "Also switchable at runtime from the Connection-mode dropdown.",
     )
     parser.add_argument("--fps", type=float, default=60.0,

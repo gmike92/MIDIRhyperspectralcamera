@@ -1,4 +1,14 @@
-# Hyperspectral Camera — Hamamatsu Orca + TWINS (SmarAct MCS2)
+# Hyperspectral Camera — Thorlabs ThorCam + TWINS (SmarAct MCS2)
+
+> **Branch `extended-resolution_thorcam`**: the extended-resolution app with a
+> **Thorlabs scientific camera** (ThorCam / TSI SDK, `camera/thorcam_camera.py`)
+> as the default backend instead of the Hamamatsu Orca. The camera is opened
+> exactly as in the `Smaract_thorcam.py` alignment script (TLCameraSDK ->
+> discover -> open_camera, exposure in µs, continuous mode, `arm(2)` +
+> software trigger, `get_pending_frame_or_null()`). Start it with
+> `python main.py` (default `--mode thorcam`); the Orca backend is still
+> selectable with `--mode orca`. Needs the `thorlabs_tsi_sdk` pip package
+> shipped with the Thorlabs Scientific Camera SDK.
 
 > **This build is an adaptation of the MIDIR app for a different bench.**
 > It keeps the full TWINS Fourier-transform hyperspectral workflow, DSP,
@@ -7,7 +17,7 @@
 >
 > | | Original (MIDIR) | This build |
 > |---|---|---|
-> | Camera | IRCameras IRC806 (MWIR, 14-bit) | **Hamamatsu Orca Flash** (sCMOS, 16-bit) via DCAM |
+> | Camera | IRCameras IRC806 (MWIR, 14-bit) | **Thorlabs scientific camera** via the TSI SDK (this branch); Hamamatsu Orca Flash via DCAM (`--mode orca`) |
 > | TWINS wedge stage | SmarAct **SCU3D** (ctypes) | SmarAct **MCS2** / SLC-2460 (`smaract.ctl`, closed-loop, pm) |
 >
 > **Run it now with no hardware:** `python main.py --mode mock` — the camera is a
@@ -87,6 +97,7 @@ controllers, can be scanned to acquire a hypercube at every (Z, angle) point.
     mock_camera.py        synthetic drifting-beam camera (no hardware)
     hamamatsu_backend.py 
     orca_camera.py
+    thorcam_camera.py     Thorlabs scientific camera backend (thorlabs_tsi_sdk)
     factory.py            create_camera(mode)
   ui/
     main_window.py        orchestrator: live view, controls, background, ROI, save
@@ -131,6 +142,8 @@ hardware additionally needs, installed system-wide:
 - **Thorlabs Kinesis** — `C:\Program Files\Thorlabs\Kinesis` (three MTS50-Z8 motors, KDC101)
 - **SmarAct SCU3D** — `SCU3DControl.dll` (TWINS wedge)
 - **Hamamatsu Orca**
+- **Thorlabs scientific camera** — `pip install` of the `thorlabs_tsi_sdk` package
+  (Thorlabs Scientific Camera SDK zip); its native DLLs come with the package
 - **Smaract MSC2** - 'C:\SmarAct\MCS2\SDK\Python\packages\smaract_ctl-1.6.2.zip'
 
 ## Moving the app to another computer or rig
@@ -243,7 +256,8 @@ park positions must lie inside the limits; that is checked at import.
 
 | What | Where | Note |
 |---|---|---|
-| Default backend | `--mode` in `main.py` (`orca`, `irc806`, `mock`, `auto`) | `run.bat` launches `--mode irc806`; the Connection-mode dropdown switches at runtime |
+| Default backend | `--mode` in `main.py` (`thorcam`, `orca`, `irc806`, `mock`, `auto`) | `run.bat` launches `--mode irc806`; the Connection-mode dropdown switches at runtime |
+| Thorlabs camera | `thorlabs_tsi_sdk` package installed in the Python env | close ThorCam first — it holds the camera exclusively; `python camera/thorcam_camera.py` grabs one frame as a test |
 | Hamamatsu Orca | needs the DCAM runtime (`dcamapi.dll`) installed system-wide | test it on its own with `python diag_dcam.py` |
 | IRCameras IRC806 | `EBUS_DIR` in `camera/irc806_camera.py` (~line 23) | `C:\Program Files\Common Files\Pleora\eBUS SDK`; close eBUS Player first — it holds the camera exclusively |
 
