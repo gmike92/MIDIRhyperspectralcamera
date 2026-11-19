@@ -145,7 +145,7 @@ TWINS tabs). It runs a 500 ms position-poll timer and wraps blocking moves in a
 `StageController` (background thread + Qt signals) so the UI never freezes.
 
 - **`self.twins` — `TwinsStage`** (NIREOS wedge, SmarAct **SCU3D** via `SCU3DControl.dll`,
-  ctypes). `connect(home=True)` references and **parks at HOME 19 mm**; `disconnect(safe=False)`
+  ctypes). `connect()` opens the controller **without moving the wedge** (no referencing, no park; `connect(reference=True, home=True)` would reference and park at HOME); `disconnect(safe=False)`
   leaves the wedge in place. `move_to(mm)`, `move_by(mm)`, `wait_for_stop()` (waits for the
   move to *begin* then to settle — guards the async status lag), `get_position()`, `is_moving()`.
   - **Status-code gotcha (already fixed):** moving reports `2=MOVING`/`3=TARGETING`;

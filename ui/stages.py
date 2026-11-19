@@ -128,9 +128,20 @@ class StagesPanel(QWidget):
         self.t_sim.setChecked(True)
         v.addWidget(self.t_sim)
 
+        row = QHBoxLayout()
         self.t_connect = QPushButton("Connect")
+        self.t_connect.setToolTip("Open the controller as found: the wedge does not move.")
         self.t_connect.clicked.connect(self._twins_connect)
-        v.addWidget(self.t_connect)
+        self.t_reference = QPushButton("Find reference")
+        self.t_reference.setToolTip(
+            "The MCS2 sensor is incremental: absolute positions only mean "
+            "something after referencing once per power-up. This MOVES the "
+            "wedge; connecting never does.")
+        self.t_reference.clicked.connect(
+            lambda: self.twins_ctl.run(self._twins_find_reference, self._twins_state))
+        row.addWidget(self.t_connect)
+        row.addWidget(self.t_reference)
+        v.addLayout(row)
 
         self.t_pos = QLabel("-- mm")
         self.t_pos.setStyleSheet("font-weight:600;")
@@ -188,14 +199,33 @@ class StagesPanel(QWidget):
 
     def _twins_connect(self) -> None:
         if self.twins.is_connected:
-            # Leave the wedge where it is on disconnect (no move to SAFE 25 mm).
+            # Leave the wedge where it is on disconnect (no move to SAFE).
             self.twins_ctl.run(lambda: self.twins.disconnect(safe=False), "disconnected")
         else:
-            # Reference (so absolute positions are valid) then park at HOME 19 mm,
-            # matching the reference repo. Connecting moves the wedge.
+            # Open the controller as found: no referencing, no park move (as in
+            # the Smaract_thorcam.py script). The status line says whether the
+            # axis already holds a reference; "Find reference" is the only
+            # button that moves it for that.
             sim = self.t_sim.isChecked()
-            self.twins_ctl.run(
-                lambda: self.twins.connect(simulate=sim, home=True), "connected")
+
+            def _connect():
+                if not self.twins.connect(simulate=sim, reference=False, home=False):
+                    raise RuntimeError("no MCS2 device found -- see console")
+
+            self.twins_ctl.run(_connect, self._twins_state)
+
+    def _twins_find_reference(self) -> None:
+        if not self.twins.find_reference():
+            raise RuntimeError("referencing failed -- see console")
+
+    def _twins_state(self) -> str:
+        """Status line after connect / reference: the reference state matters
+        because absolute positions (scan ranges) are only valid once referenced."""
+        if not self.twins.is_connected:
+            return "offline"
+        return ("connected, referenced" if self.twins.is_referenced()
+                else "connected, NOT referenced -- positions are relative to the "
+                     "power-up point; use Find reference for absolute positions")
 
     def _twins_jog(self, sign: float) -> None:
         # micrometres -> mm; refresh the cached position first so the relative
@@ -213,7 +243,8 @@ class StagesPanel(QWidget):
         self.t_connect.setText("Disconnect" if conn else "Connect")
         self.t_connect.setEnabled(not busy)
         self.t_sim.setEnabled(not conn and not busy)
-        for w in (self.t_go, self.t_goto, self.t_step, self.t_minus, self.t_plus):
+        for w in (self.t_go, self.t_goto, self.t_step, self.t_minus, self.t_plus,
+                  self.t_reference):
             w.setEnabled(conn and not busy)
         if not conn:
             self.t_pos.setText("-- mm")
@@ -238,6 +269,6 @@ class StagesPanel(QWidget):
         self.plates.shutdown()
         try:
             if self.twins.is_connected:
-                self.twins.disconnect()
+                self.twins.disconnect(safe=False)      # the wedge stays put
         except Exception:  # noqa: BLE001
             pass

@@ -253,7 +253,7 @@ If you rely on the **.NET backend** instead, two things must line up:
 | Controller locator | auto-discovered via `FindDevices()`; pass an explicit locator to `connect()` if several MCS2 units are attached | e.g. `usb:sn:MCS2-00000123` |
 | Wedge channel index | `DEFAULT_CHANNEL`, `instruments/twins_stage.py` (~line 71) | `0` |
 | Travel limits (mm) | `TRAVEL_MIN_MM` / `TRAVEL_MAX_MM`, same file (~lines 57–58) | `-13.2` / `18.8` |
-| Park positions (mm) | `HOME_POSITION_MM` / `SAFE_POSITION_MM` (~lines 64–65) | `0.0` / `0.0` |
+| Park positions (mm) | `HOME_POSITION_MM` / `SAFE_POSITION_MM` (~lines 64–65) | `0.0` / `0.0` — only used by `connect(home=True)` / `disconnect(safe=True)`; the app never moves the wedge on connect or disconnect, and references only with **Find reference** |
 | Move velocity / acceleration | `DEFAULT_VELOCITY_MM_S` / `DEFAULT_ACCEL_MM_S2` (~lines 68–69) | `3.0` mm/s, `10.0` mm/s² |
 
 The travel limits are **enforced in software only** — this controller reports no

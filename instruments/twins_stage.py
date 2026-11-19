@@ -15,8 +15,9 @@ This module is hardware-only (NO GUI) and keeps the SAME public API the rest of
 the app already calls, so the scan engine (subtwinslv.py) and the stage UI
 (ui/stages.py) need no changes:
 
-    connect(simulate=False, home=True) -> bool
-    disconnect(safe=True) -> None
+    connect(simulate=False, reference=False, home=False) -> bool
+    disconnect(safe=False) -> None
+    find_reference() -> bool              # the only call that references
     move_to(position_mm) -> bool          # closed-loop absolute, mm
     move_by(delta_mm) -> bool             # relative, mm
     get_position() -> float               # mm
@@ -26,6 +27,11 @@ the app already calls, so the scan engine (subtwinslv.py) and the stage UI
 
 `simulate=True` gives a full software stage so the whole TWINS scan / DSP path
 runs with no controller present.
+
+Connecting and disconnecting NEVER move the wedge by default: the controller is
+opened as found (as in the Smaract_thorcam.py alignment script), the reference
+state can be read with is_referenced(), and referencing / parking happen only
+when asked for (find_reference(), or connect(reference=True, home=True)).
 
 Usage:
     from instruments.twins_stage import TwinsStage
@@ -111,15 +117,16 @@ class TwinsStage:
 
     # -- connection ----------------------------------------------------------
     def connect(self, locator: Optional[str] = None, simulate: bool = False,
-                home: bool = True, channel: Optional[int] = None,
-                dll_path: Optional[str] = None, reference: bool = True) -> bool:
+                home: bool = False, channel: Optional[int] = None,
+                dll_path: Optional[str] = None, reference: bool = False) -> bool:
         """Open the MCS2 (or a simulated stage). `locator` may be an explicit
         MCS2 device string; if None the first discovered device is used.
 
-        `reference=False` opens the controller WITHOUT referencing it -- nothing
-        moves, so the reference state can be read (`is_referenced()`). The
-        `home` park move is then skipped too unless the axis already holds its
-        reference, since an absolute move is only meaningful once referenced."""
+        By default NOTHING moves: the controller is opened as found and the
+        reference state can be read with `is_referenced()`. `reference=True`
+        references the positioner when it is not yet referenced (a move);
+        `home=True` then parks it at HOME_POSITION_MM, but only when the axis
+        holds its reference, since an absolute move is only meaningful then."""
         if self.is_connected:
             return True
         if channel is not None:
@@ -201,10 +208,29 @@ class TwinsStage:
         except Exception:  # noqa: BLE001
             return False
 
+    def find_reference(self, force: bool = False) -> bool:
+        """Reference the positioner (this MOVES the wedge) so that closed-loop
+        absolute positions are valid; nothing happens when it is already
+        referenced unless `force`. Returns the reference state afterwards."""
+        if not self.is_connected:
+            return False
+        if self.backend == "sim":
+            return True
+        if force:
+            self._reference()
+        else:
+            self._ensure_referenced()
+        return self.is_referenced()
+
     def _ensure_referenced(self) -> None:
-        """Reference the positioner so closed-loop absolute positions are valid."""
+        """Reference the positioner so closed-loop absolute positions are valid
+        (skipped when it already holds a reference)."""
         if self.is_referenced():
             return
+        self._reference()
+
+    def _reference(self) -> None:
+        """Issue the referencing run unconditionally (the wedge moves)."""
         ctl = self.ctl
         ch = self.channel
         print("[TwinsStage] referencing MCS2 positioner...")
@@ -218,7 +244,9 @@ class TwinsStage:
         except Exception as exc:  # noqa: BLE001
             print(f"[TwinsStage] referencing warning: {exc}")
 
-    def disconnect(self, safe: bool = True) -> None:
+    def disconnect(self, safe: bool = False) -> None:
+        """Close the controller. The wedge stays where it is; `safe=True`
+        parks it at SAFE_POSITION_MM first."""
         if not self.is_connected:
             return
         if self.backend == "mcs2":
