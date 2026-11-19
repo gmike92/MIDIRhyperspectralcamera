@@ -1,9 +1,10 @@
 # Lock-in acquisition app (MCS2 + SR865A)
 
 `main_lockin.py` is the imaging acquisition app with the camera replaced by a
-lock-in amplifier. It step-scans a **SmarAct MCS2** translation stage and reads
-a **Stanford Research SR865A** at every commanded position, plotting the
-intensity trace against stage position while the scan runs.
+lock-in amplifier. It step-scans a **SmarAct MCS2** translation stage (which
+carries the TWINS wedge) and reads a **Stanford Research SR865A** at every
+commanded position, plotting the intensity trace against stage position while
+the scan runs.
 
 ```
 python main_lockin.py                # real hardware
@@ -11,12 +12,13 @@ python main_lockin.py --simulate     # fake stage + fake signal, no hardware
 run_lockin.bat                       # same, via the repo's .venv
 ```
 
-The camera app (`main.py`) is untouched and still runs exactly as before; the
-two share `instruments/` but nothing else.
-
 ## What replaced what
 
-| Camera app                              | Lock-in app                            |
+The camera app this was derived from (`main.py`, `camera/`,
+`ui/main_window.py`) is **not on this branch** — it lives on `main`. The two
+never shared a single file.
+
+| Camera app (`main` branch)              | Lock-in app                            |
 | --------------------------------------- | -------------------------------------- |
 | Camera panel (`_build_camera_group`)    | **Lock-in panel** — `ui/lockin_panel.py` |
 | Live image + X/Y profiles               | **Scan trace** (value vs position) + **live monitor** (value vs time) |
@@ -33,7 +35,9 @@ two share `instruments/` but nothing else.
   records.
 - **Stage** — MCS2 locator + channel, connect, find reference, calibrate,
   absolute move, jog, velocity/acceleration, stop.
-- **Scan** — start/stop/steps, the dwell time, and saving.
+- **Scan** — one or more start/stop/steps **ranges**, the dwell time, the
+  **plate configurations**, and saving.
+- **Plate stages** — the three Thorlabs KDC101 plate motors (`instruments/kinesis_stage.py`).
 
 **Right — the live view**
 
@@ -194,11 +198,49 @@ Between points the stage holds position indefinitely (`HOLD_TIME_INFINITE`),
 because a step scan can dwell for seconds and the default finite hold would let
 the positioner drift mid-reading. `disconnect()` and **Stop** release the hold.
 
+## A measurement is ranges × plate configurations
+
+**Ranges.** *Add range* gives the Scan tab a second (third, …) Start/Stop/Steps
+block, so one measurement can cover separate intervals — 0 … 2 mm and then
+3 … 5 mm — without re-running the panel by hand.
+
+**Plate configurations.** With *Repeat the scan at these configurations* ticked,
+the three Thorlabs plate motors are driven to a fixed set of positions before
+each repeat, so the same sweeps are recorded with different optics in the beam.
+Out and In (z1, z2, z3) are defined once per motor and remembered; the seven
+configurations are the same set and order as the camera app's
+extended-resolution Measure tab, so runs from the two apps line up.
+
+All three plates are commanded at once and then waited on together (arrived =
+within 2 µm of target and reporting no motion), so a configuration change costs
+one move rather than three, and a plate that is not homed yet is homed first
+because it would otherwise silently refuse to move. A refused move, an abort or
+a 90 s timeout stops the run rather than sweeping with an optic halfway into the
+beam.
+
+**Configurations are the outer loop, ranges the inner one**, because moving the
+plates is the slow part: every range is swept while the plates stay put. Each
+sweep is saved the moment it finishes, so an aborted run keeps everything
+acquired up to that point. Switching the configurations off leaves the plates
+exactly where they are.
+
 ## Saved files
 
-Each scan writes `<YYYYmmdd_HHMMSS>.<filename>.{csv,npz,json}` into the Save
-folder (automatically when the scan finishes, if *Save automatically* is on).
-*Export plot* adds a `.png` of the trace.
+Each sweep writes `<YYYYmmdd_HHMMSS>.<filename><config><range>.{csv,npz,json}`
+into the Save folder (automatically when the sweep finishes, if *Save
+automatically* is on). One run shares one timestamp. *Export plot* adds a `.png`
+of the trace.
+
+`<config>` names the plate thicknesses standing in the beam, so a filename says
+what produced it: `_none`, `_6mm`, `_13mm`, `_19mm`, `_6_19mm`, `_13_19mm`,
+`_6_13_19mm`. `<range>` is `_r1`, `_r2`, … and appears only when the run has
+more than one range. Both are absent from a plain single sweep, which still
+writes `<stamp>.<filename>.csv` as it always did:
+
+```
+20261113_142530.lockin_scan_6_19mm_r2.csv    plates 1 and 3 in, second range
+20261113_142530.lockin_scan.csv              one sweep, configurations off
+```
 
 | Column / key   | Meaning                                                |
 | -------------- | ------------------------------------------------------ |
@@ -213,7 +255,16 @@ folder (automatically when the scan finishes, if *Save automatically* is on).
 The `.json` (also embedded in the `.npz` as `metadata`) holds the full scan
 configuration and the lock-in's settings at scan time: `dwell_s`,
 `dwell_per_tau`, any `dwell_warning`, `reads_per_point_mean`, τ, filter slope,
-sensitivity, phase, reference frequency, and the stage identification. An aborted scan saves the points it did take, truncated.
+sensitivity, phase, reference frequency, and the stage identification. An
+aborted scan saves the points it did take, truncated.
+
+A sweep that was part of a multi-range or multi-configuration run also records
+which one it was: `range_index` / `ranges_in_run` plus the range's own
+start/stop/steps, and — when the plates were used — `plate_config_index`,
+`plate_config_label`, `plate_config_tag`, `plates_in`, the plate names and
+serials, and their target and read-back positions (`plate_targets_mm`,
+`plate_positions_mm`, `plate_out_mm`, `plate_in_mm`). So a file is
+self-describing even if it is renamed.
 
 ## Files
 
@@ -223,9 +274,11 @@ run_lockin.bat                 launcher
 instruments/mcs2_stage.py      SmarAct MCS2 driver (mm interface, + simulate)
 instruments/lockin_sr860.py    SR865A driver (VXI-11 / VISA / TCP / simulate)
 instruments/lockin_scan.py     the step-scan engine (no GUI)
+instruments/kinesis_stage.py   Thorlabs KDC101 plate motor driver (+ simulate)
 ui/lockin_panel.py             lock-in panel
 ui/mcs2_panel.py               stage panel
-ui/lockin_scan_panel.py        scan setup, run, save
+ui/plate_stages_panel.py       the three plate motors
+ui/lockin_scan_panel.py        ranges, configurations, run, save
 ui/lockin_window.py            main window + plots
 ui/device_controller.py        shared "run blocking driver calls off the GUI thread"
 ```

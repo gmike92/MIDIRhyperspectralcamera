@@ -1,128 +1,101 @@
-# MIDIR Hyperspectral Camera
+# MIDIR Lock-in Acquisition (`LIA_mcs2`)
 
-A PyQt6 acquisition + analysis application for **static mid-IR hyperspectral
-imaging**: an IRCameras **IRC806** MWIR camera (640×512 InSb, 14-bit) combined
-with a **NIREOS TWINS** common-path birefringent interferometer. The TWINS wedge
-is stepped, N frames are grabbed per step, and a per-pixel interferogram is built
-and Fourier-transformed into a spectral cube. MWIR band of interest **3.8–4.4 µm**.
+A PyQt6 acquisition application for **step-scan lock-in measurements**: a
+**SmarAct MCS2** stage is swept from a start to a stop position in N steps and a
+**Stanford Research SR865A** lock-in amplifier is read at every position,
+building an intensity trace against stage position. The TWINS wedge sits on the
+MCS2 stage, so this sweep is the interferometer scan.
 
-Optional motorized axes extend a single map into a series: a **Thorlabs delay
-stage** (Z) and a **Thorlabs rotation mount** (angle), both on KDC101 K-Cube
-controllers, can be scanned to acquire a hypercube at every (Z, angle) point.
+Three identical **Thorlabs MTS50-Z8** plate motors (KDC101 controllers) can
+insert optics into the beam, and the whole sweep can be repeated once per
+plate configuration.
 
-> The camera talks GigE Vision through the **Pleora eBUS** .NET API (via
-> pythonnet). A synthetic **mock** camera lets the whole app run with no
-> hardware — `--mode mock` needs nothing installed.
+> This branch is the lock-in rig only — there is **no camera**. The
+> hyperspectral camera app (`main.py`, `camera/`, `ui/main_window.py`, the
+> Thorlabs delay stage and the rotation mount) lives on the `main` branch.
 
-## Features
+## Run
 
-**Live camera**
-- Live image with Inferno / Viridis / Magma / Grey / Turbo / Coolwarm colormaps.
-- Auto or fixed Min/Max colorbar; click a pixel for horizontal/vertical profiles.
-- Integration time 0.01–8 ms, averaging, background capture/subtraction, snapshot.
-- On-image draggable **ROI** + binning, shared by the measurement panels.
-- FPGA/board + FPA temperature readout (serial-over-GigE), NUC/BPR correction.
+```
+run_lockin.bat                         # or: python main_lockin.py
+python main_lockin.py --simulate       # whole scan path, nothing plugged in
+```
 
-**Stages**
-- **Thorlabs Stage** (delay, mm) and **Rotator** (deg) tabs — connect / home /
-  go-to / jog, each with a no-hardware "Simulate" mode.
-- **TWINS** (SmarAct SCU3D wedge) tab with a live 1-D interferogram scan.
-
-**Hyperspectral measurement (Measure tab)**
-- Steps the TWINS wedge, grabs frame stacks, computes a **per-pixel DFT** →
-  spectral cube, motor-nonlinearity calibrated, auto-saved per position.
-- **Z-scan** and **angle-scan**, each specified as up to three enable-able
-  **zones** (independent spacing), acquired as a nested **Z × angle grid**.
-- Built-in **HyperViewer**: λ-scrub / peak-λ / peak-intensity / SAM /
-  **continuum-line** maps, per-pixel spectra, colormaps.
-
-**Analysis**
-- A standalone Z-series analyzer (`analysis_app.py`) and a lightweight cube
-  viewer (`view_hyperspectral.py`) for the saved `.npz` hypercubes.
+Every driver has a simulate mode, so the app runs with no hardware and no
+instrument packages installed.
 
 ## Layout
 
 ```
-gui/
-  main.py               entry point  (--mode irc806|mock|auto, --fps N)
-  worker_camera.py      camera worker process (frames -> shared memory + queue)
-  camera/               camera abstraction + backends
-    camera_interface.py   CameraInterface ABC + CameraStatus/MeasurementResult
-    irc806_camera.py      IRC806 backend (Pleora eBUS .NET via pythonnet)
-    mock_camera.py        synthetic drifting-beam camera (no hardware)
-    factory.py            create_camera(mode)
+  main_lockin.py          entry point  (--simulate)
   ui/
-    main_window.py        orchestrator: live view, controls, background, ROI, save
-    stages.py             delay + rotator + TWINS control panels
-    twins_scan.py         live 1-D TWINS interferogram scan
-    measure_kspace.py     the hyperspectral experiment + HyperViewer
-  instruments/          drivers + shared DSP
-    stage_driver.py       Thorlabs delay stage (KDC101)
-    rotator_stage.py      Thorlabs rotation mount (KDC101, degrees)
-    twins_stage.py        NIREOS TWINS SmarAct SCU3D driver
-    subtwinslv.py         step-scan engine (scan / scan_cube)
-    hyperspectral.py      2-D per-pixel DFT (compute_hyperspectral)
-    spectrum_processor.py 1-D interferogram -> spectrum
-    calibration.py dsp.py analysis.py walkoff.py   shared processing
-  Twins/ASRC calibration/ parameters_{cal,int}.txt  spectral + motor calibration
-  analysis_app.py       standalone Z-series hyperspectral analyzer
-  view_hyperspectral.py standalone cube viewer
-  main_lockin.py        lock-in acquisition app (MCS2 stage + SR865A, no camera)
-    ui/lockin_window.py lockin_panel.py mcs2_panel.py lockin_scan_panel.py
-    instruments/        mcs2_stage.py lockin_sr860.py lockin_scan.py
-  docs/                 ACQUISITION_APP.md (architecture) + CONTINUUM_SUBTRACTION.md
-                        + LOCKIN_APP.md (lock-in acquisition app)
+    lockin_window.py        orchestrator: tabs, scan trace, live monitor, saving
+    lockin_panel.py         SR865A connection, demodulator settings, reading
+    mcs2_panel.py           MCS2 connection, referencing, manual moves
+    plate_stages_panel.py   three KDC101 plate motors (per-motor serial)
+    lockin_scan_panel.py    scan parameters, dwell time, plate configurations, save
+    device_controller.py    runs blocking driver calls on a worker thread
+  instruments/
+    lockin_sr860.py         SR865A over VXI-11 / VISA / raw TCP / simulate
+    lockin_scan.py          the step-scan engine (move, dwell, average, record)
+    mcs2_stage.py           SmarAct MCS2 (smaract.ctl, picometre units)
+    kinesis_stage.py        Thorlabs KDC101 plate motor, millimetre interface
+    spectrum_processor.py   1-D interferogram -> spectrum (DFT)
+    srsinst.sr860/          vendored copy of the lock-in driver (fallback only;
+                            the pip-installed package always takes precedence)
+  Twins/ASRC calibration/   parameters_{cal,int}.txt  spectral + motor calibration
+  docs/LOCKIN_APP.md        how the app is put together
 ```
 
-See **[docs/ACQUISITION_APP.md](docs/ACQUISITION_APP.md)** for a full technical
-walk-through of the architecture, and
-**[docs/CONTINUUM_SUBTRACTION.md](docs/CONTINUUM_SUBTRACTION.md)** for the
-per-pixel continuum-subtraction method used to isolate the resonant line image.
-**[docs/LOCKIN_APP.md](docs/LOCKIN_APP.md)** covers the companion lock-in
-acquisition app, which swaps the camera for an SR865A on a SmarAct MCS2 stage.
+### Also here: offline analysis of saved hyperspectral data
 
-## Setup (one time)
+These read `.npz` cubes acquired with the camera app. They are unrelated to
+the lock-in measurement and need `scipy` / `pandas` / `Pillow`:
 
-```bat
-cd gui
-py -3.12 -m venv .venv
-.venv\Scripts\python -m pip install -r requirements.txt
+```
+  analysis_app.py         Z-series hyperspectral analyzer     (analyze.bat)
+  view_hyperspectral.py   standalone cube viewer              (view.bat)
+  recover_fft.py          finish an interrupted K-space acquisition
+  ui/measure_kspace.py    HyperViewer + .npz loading (the viewer imports it)
+  instruments/            analysis.py calibration.py dsp.py hyperspectral.py
+                          rgb_response.py walkoff.py subtwinslv.py twins_stage.py
+  docs/CONTINUUM_SUBTRACTION.md
 ```
 
-Python 3.8–3.12, 64-bit. `mock` mode needs only the pip packages. The real
-hardware additionally needs, installed system-wide:
+## Measurement
 
-- **Pleora eBUS runtime** — `C:\Program Files\Common Files\Pleora\eBUS SDK\PvDotNet.dll` (camera)
-- **Thorlabs Kinesis** — `C:\Program Files\Thorlabs\Kinesis` (delay stage + rotator, KDC101)
-- **SmarAct SCU3D** — `SCU3DControl.dll` (TWINS wedge)
+**One sweep.** Start, Stop and Steps set the MCS2 geometry. At each position the
+stage is commanded, its arrival is verified against the encoder, and the lock-in
+is then read as fast as the link allows for the **dwell time**; the point is the
+mean of every reading taken, with its standard error and the read count. X, Y
+and R are recorded alongside the chosen channel (free when the channel is one of
+them — a single `SNAP?` returns all three), so a scan can be re-phased offline.
 
-## Run
+**Plate configurations.** Each plate has an **Out** position (optic clear of the
+beam) and an **In** position (z1, z2, z3), defined once and remembered. Ticking
+`Repeat the scan at these configurations` runs the sweep once per ticked
+configuration — `none`, `P1`, `P2`, `P3`, `P1+P3`, `P2+P3`, `P1+P2+P3` — driving
+all three plates to their targets and waiting for them to arrive before each
+sweep. Each configuration is saved as it finishes (`_c1`, `_c2`, …), so an
+aborted run keeps everything acquired up to that point.
 
-```bat
-run.bat                                       REM main.py --mode irc806 --fps 120
-.venv\Scripts\python main.py --mode mock      REM no camera/hardware needed
-view.bat  path\to\cube.npz                    REM standalone cube viewer
-analyze.bat                                   REM standalone Z-series analyzer
-run_lockin.bat                                REM MCS2 stage + SR865A lock-in scan
-.venv\Scripts\python main_lockin.py --simulate  REM lock-in app, no hardware
-```
+## Output
 
-## Hardware notes
+`<stamp>.<name>[_c<k>].csv` / `.npz` / `.json` in the save folder:
 
-- The camera is **single-access**: close eBUS Player first. After stopping, wait
-  ~10 s for the GigE heartbeat to clear before relaunching, and close the app
-  with its window **X** (force-killing can orphan the worker process).
-- The IRC806 `ExposureTime` node is in **seconds** with no valid firmware
-  min/max, so the UI hard-clamps integration to 0.01–8 ms (a huge value freezes
-  the stream). Frames are uint16 with **14-bit** data (saturation = 16383).
-- Both the delay stage and rotator use **KDC101** controllers, so each is pinned
-  to its serial to avoid grabbing the other's device. Assign the actuator
-  (Z825B / PRM1-Z8) to its controller in the Kinesis app first, or moves come out
-  in raw device units.
-- Camera IP is auto-discovered; no IP needs to be set.
-- The lock-in app gets the SR865A driver from `requirements.txt`
-  (`srsinst.sr860`); add `pyvisa` only for the VISA/USB transport. The stage
-  needs the **SmarAct MCS2 SDK**, which is not on PyPI: `pip install
-  C:\SmarAct\MCS2\SDK\Python\packages\smaract_ctl-1.6.2.zip`. MCS2 sensors are
-  incremental, so **Find reference** must run once per power-up before absolute
-  positions mean anything. See [docs/LOCKIN_APP.md](docs/LOCKIN_APP.md).
+- **csv** — `position_mm, target_mm, value, error, reads, time_s[, x, y, r]`
+- **npz** — the same arrays plus the metadata as JSON
+- **json** — metadata only: scan geometry, dwell, time constant and sensitivity,
+  the instrument identification strings, and, for a configuration run, the plate
+  names, serials, In/Out mask, commanded targets and the positions actually
+  measured
+
+## Hardware links
+
+| Instrument | How it is reached |
+| --- | --- |
+| SR865A lock-in | VXI-11 over LAN (no runtime needed), VISA (needs NI-VISA or Keysight IO installed system-wide), raw TCP port 23, or simulate |
+| MCS2 stage | `smaract.ctl` + SmarActCTL.dll from the MCS2 SDK |
+| KDC101 plate motors | pylablib, else Thorlabs Kinesis .NET through pythonnet |
+
+See `requirements.txt` for the install details and the pyvisa warning.

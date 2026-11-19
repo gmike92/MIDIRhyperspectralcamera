@@ -6,7 +6,8 @@ lock-in reading plotted against the commanded stage position, growing point by
 point as the scan runs.
 
 Left column
-    Lock-in | Stage | Scan          (LockInPanel / MCS2Panel / LockInScanPanel)
+    Lock-in | Stage | Plate stages | Scan
+        (LockInPanel / MCS2Panel / PlateStagesPanel / LockInScanPanel)
 
 Right column
     Scan trace   -- value vs stage position, live during a scan, with an
@@ -36,6 +37,7 @@ from PyQt6.QtWidgets import (
 from ui.lockin_panel import LockInPanel, format_value
 from ui.lockin_scan_panel import DEFAULT_SAVE_DIR, LockInScanPanel
 from ui.mcs2_panel import MCS2Panel
+from ui.plate_stages_panel import PlateStagesPanel
 
 MONITOR_HISTORY = 600          # samples kept in the live strip chart (~2 min at 5 Hz)
 #: Span the range selector opens on, in seconds of the most recent trace.
@@ -64,7 +66,9 @@ class LockInMainWindow(QMainWindow):
 
         self.lockin_panel = LockInPanel()
         self.stage_panel = MCS2Panel()
+        self.plate_panel = PlateStagesPanel()
         self.scan_panel = LockInScanPanel(self.stage_panel, self.lockin_panel,
+                                          plate_panel=self.plate_panel,
                                           save_dir=save_dir)
 
         self._build_ui()
@@ -76,6 +80,7 @@ class LockInMainWindow(QMainWindow):
             self.lockin_panel.combo_interface.setCurrentIndex(
                 self.lockin_panel.combo_interface.count() - 1)   # "Simulate"
             self.stage_panel.combo_locator.setCurrentIndex(0)  # "Simulate"
+            self.plate_panel.chk_sim_all.setChecked(True)
 
         # Repaint the scan trace while a scan runs. The scan thread emits one
         # progress signal per point, but at 100+ points/s redrawing on every one
@@ -95,8 +100,9 @@ class LockInMainWindow(QMainWindow):
         tabs.setMaximumWidth(380)
         tabs.addTab(self._make_tab(self.lockin_panel), "Lock-in")
         tabs.addTab(self._make_tab(self.stage_panel), "Stage")
+        tabs.addTab(self._make_tab(self.plate_panel), "Plate stages")
         tabs.addTab(self._make_tab(self.scan_panel), "Scan")
-        tabs.setCurrentIndex(2)
+        tabs.setCurrentIndex(tabs.count() - 1)
         root.addWidget(tabs, 0)
 
         right = QVBoxLayout()
@@ -243,6 +249,7 @@ class LockInMainWindow(QMainWindow):
         self.lockin_panel.combo_channel.currentTextChanged.connect(
             self._on_channel_changed)
         self.stage_panel.sig_status.connect(self._set_status)
+        self.plate_panel.sig_status.connect(self._set_status)
         self.stage_panel.sig_position.connect(self._on_position)
         self.scan_panel.sig_status.connect(self._set_status)
         self.scan_panel.sig_running.connect(self._on_scan_running)
@@ -386,6 +393,8 @@ class LockInMainWindow(QMainWindow):
         # Hand both instruments over to the scan thread for the duration.
         self.lockin_panel.freeze(running)
         self.stage_panel.freeze(running)
+        # The plates must not move while a scan is being recorded.
+        self.plate_panel.freeze(running)
         if running:
             if self.chk_ghost.isChecked():
                 self._previous_scan = self._current_curve_data()
@@ -459,4 +468,5 @@ class LockInMainWindow(QMainWindow):
         self.scan_panel.abort()
         self.lockin_panel.shutdown()
         self.stage_panel.shutdown()
+        self.plate_panel.shutdown()
         super().closeEvent(event)

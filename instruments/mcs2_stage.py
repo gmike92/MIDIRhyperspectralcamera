@@ -11,7 +11,7 @@ with no controller attached.
 Units
     The MCS2 API works in PICOMETRES (pm) for linear positioners; this class
     exposes millimetres everywhere (1 mm = 1e9 pm), matching the other stage
-    drivers in this repo (twins_stage.py, stage_driver.py).
+    drivers in this repo (kinesis_stage.py, twins_stage.py).
 
 Position holding
     After a closed-loop move the controller keeps servoing the positioner only

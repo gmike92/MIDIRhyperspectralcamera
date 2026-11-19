@@ -1,9 +1,10 @@
 """Shared Qt wrapper for a blocking hardware driver.
 
-Same contract as `ui.stages.StageController`, kept separate so the lock-in
-acquisition app does not depend on the camera app's stage panel: run blocking
-calls (connect, move, reference) on a worker thread, report status/position
-through signals, and expose a `busy` flag the panels use to grey out controls.
+Run blocking calls (connect, move, reference) on a worker thread, report
+status/position through signals, and expose a `busy` flag the panels use to grey
+out controls. Same contract as the `StageController` of the camera app's
+`ui/stages.py` (on the `main` branch), reimplemented here so this app depends on
+none of it.
 """
 from __future__ import annotations
 
