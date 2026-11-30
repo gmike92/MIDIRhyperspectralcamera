@@ -156,21 +156,45 @@ class HyperspectralProcessor:
         return 1.0 / frequencies
 
     # -- scan-parameter estimation (imported from sub_twins_lw) --------------
+    def calibration_range_um(self):
+        """(λ_min, λ_max) in µm actually covered by the loaded calibration.
+
+        None when no calibration is loaded. `max_step_um()` and
+        `estimate_resolution_nm()` refuse any wavelength outside this range
+        instead of extrapolating, and callers use the range to say WHY they
+        got nothing back. Extrapolating here is worse than useless: k(1/λ) is
+        close enough to a straight line that a linear extension looks
+        plausible well past the point where it means anything, and a few times
+        beyond the end it inverts to a negative wavelength.
+        """
+        if self.wavelength_cal is None or self.reciprocal_cal is None:
+            return None
+        return (float(np.min(self.wavelength_cal)),
+                float(np.max(self.wavelength_cal)))
+
     def max_step_um(self, wl_short_um, samples_per_cycle=5):
         """Maximum stage step (µm) for `samples_per_cycle` points per optical
-        cycle at the shortest wavelength (2 = Nyquist, 5 = safe oversampling)."""
+        cycle at the shortest wavelength (2 = Nyquist, 5 = safe oversampling).
+
+        None if `wl_short_um` is outside the loaded calibration -- see
+        calibration_range_um().
+        """
         if not wl_short_um or wl_short_um <= 0:
             return None
         if not samples_per_cycle or samples_per_cycle <= 0:
             return None
         if self.wavelength_cal is None or self.reciprocal_cal is None:
             return wl_short_um * 1000.0 / float(samples_per_cycle)
+        cal_range = self.calibration_range_um()
+        if not (cal_range[0] <= wl_short_um <= cal_range[1]):
+            return None
         try:
             from scipy.interpolate import interp1d
             fn = interp1d(1.0 / self.wavelength_cal, self.reciprocal_cal,
-                          kind="linear", fill_value="extrapolate")
+                          kind="linear", bounds_error=False,
+                          fill_value=float("nan"))
             k_max = float(fn(1.0 / wl_short_um))
-            if k_max <= 0:
+            if not np.isfinite(k_max) or k_max <= 0:
                 return None
             return (1.0 / (float(samples_per_cycle) * k_max)) * 1000.0
         except Exception:  # noqa: BLE001
@@ -189,7 +213,8 @@ class HyperspectralProcessor:
         * ``(reciprocal FWHM, "1/mm")`` when NO calibration is loaded -- without
           the cal we cannot convert stage cycles/mm to nm, so the resolution is
           left in its native reciprocal units rather than faked.
-        * ``(None, None)`` if the inputs are invalid.
+        * ``(None, None)`` if the inputs are invalid, or if `wl_center_um` is
+          outside the loaded calibration -- see calibration_range_um().
 
         The reciprocal FWHM is 1/L for the legacy gaussian, or the apodization-
         broadened FWHM (FFT of the window) for a named FTIR window.
@@ -210,14 +235,25 @@ class HyperspectralProcessor:
             return delta_recip, "1/mm"
         if not wl_center_um or wl_center_um <= 0:
             return None, None
+        cal_range = self.calibration_range_um()
+        if not (cal_range[0] <= wl_center_um <= cal_range[1]):
+            return None, None
         try:
             from scipy.interpolate import interp1d
-            fn = interp1d(1.0 / self.wavelength_cal, self.reciprocal_cal,
-                          kind="linear", fill_value="extrapolate")
+            inv_cal = 1.0 / np.asarray(self.wavelength_cal, dtype=float)
+            inv_lo, inv_hi = float(inv_cal.min()), float(inv_cal.max())
+            fn = interp1d(inv_cal, self.reciprocal_cal, kind="linear",
+                          bounds_error=False, fill_value=float("nan"))
             inv_lambda_c = 1.0 / wl_center_um
             eps = max(inv_lambda_c * 1e-3, 1e-6)
-            slope = float((fn(inv_lambda_c + eps) - fn(inv_lambda_c - eps)) / (2 * eps))
-            if slope == 0:
+            # Keep the difference stencil inside the calibrated range: at the
+            # very edges it narrows to one-sided rather than extrapolating.
+            lo = max(inv_lambda_c - eps, inv_lo)
+            hi = min(inv_lambda_c + eps, inv_hi)
+            if hi <= lo:
+                return None, None
+            slope = float((fn(hi) - fn(lo)) / (hi - lo))
+            if not np.isfinite(slope) or slope == 0:
                 return None, None
             delta_inv_lambda = abs(delta_recip / slope)
             return (wl_center_um ** 2) * delta_inv_lambda * 1000.0, "nm"

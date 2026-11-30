@@ -1005,6 +1005,26 @@ class MeasurePanel(QWidget):
         self._settings.setValue("ks_filename", self.edit_filename.text())
         self._settings.setValue("ks_dir", self.edit_dir.text())
 
+    def _cal_note(self, wl_um):
+        """('', '') if the loaded calibration covers `wl_um`, else (label, tip).
+
+        The estimators return None for a wavelength the calibration does not
+        reach, rather than extrapolating it. Without this the readout would
+        just show `--` and leave you guessing whether the inputs were bad or
+        the calibration was the wrong one.
+        """
+        cal_range = self.est_proc.calibration_range_um()
+        if cal_range is None or cal_range[0] <= wl_um <= cal_range[1]:
+            return "", ""
+        lo, hi = cal_range
+        return (f"outside {lo:.2f}-{hi:.2f} µm",
+                f"{wl_um:.3f} µm lies outside the loaded wavelength "
+                f"calibration, which covers {lo:.4f}-{hi:.4f} µm. Nothing is "
+                f"extrapolated: beyond that range there is no calibration "
+                f"data to turn stage cycles/mm into a wavelength. Either "
+                f"narrow the requested range or load the calibration that "
+                f"covers it.")
+
     def _update_step(self) -> None:
         n = self.spin_steps.value()
         start, stop = self.spin_start.value(), self.spin_stop.value()
@@ -1032,20 +1052,31 @@ class MeasurePanel(QWidget):
             res, unit = self.est_proc.estimate_resolution_nm(
                 abs(stop - start), wl_center, apod_type=apod_type)
             if res is None:
-                self.lbl_resolution.setText("--")
+                note, tip = self._cal_note(wl_center)
+                self.lbl_resolution.setText(note or "--")
+                self.lbl_resolution.setToolTip(tip)
             elif unit == "nm":
                 self.lbl_resolution.setText(f"~{res:.0f} nm @ {wl_center:.1f} µm")
+                self.lbl_resolution.setToolTip("")
             else:
                 # No calibration loaded: reciprocal units, no nm conversion.
                 self.lbl_resolution.setText(f"~{res:.3g} {unit} (no calibration)")
+                self.lbl_resolution.setToolTip(
+                    "No wavelength calibration loaded, so the resolution stays "
+                    "in stage cycles/mm instead of being converted to nm.")
 
             wl_short = min(wl0, wl1)
             max_um = self.est_proc.max_step_um(wl_short, samples_per_cycle=5)
             if max_um is None:
-                self.lbl_min_step.setText("-- µm")
-                self.lbl_min_step.setStyleSheet("font-weight:600;")
+                note, tip = self._cal_note(wl_short)
+                self.lbl_min_step.setText(note or "-- µm")
+                self.lbl_min_step.setToolTip(tip)
+                self.lbl_min_step.setStyleSheet(
+                    "font-weight:600; color:#ff9800;" if note
+                    else "font-weight:600;")
             else:
                 self.lbl_min_step.setText(f"{max_um:.2f} µm @ {wl_short:.1f} µm")
+                self.lbl_min_step.setToolTip("")
                 # Red if the chosen step under-samples the shortest λ, else green.
                 if step_um is not None and step_um > max_um:
                     self.lbl_min_step.setStyleSheet("font-weight:600; color:#f44336;")
