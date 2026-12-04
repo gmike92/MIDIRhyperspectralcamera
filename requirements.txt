@@ -1,11 +1,19 @@
-# Lock-in acquisition app (main_lockin.py): MCS2 stage + SR865A + plate motors.
-# PyQt6 GUI, 64-bit Python 3.8-3.12.
+# Photon-counting acquisition app (main_lockin.py): MCS2 stage + HydraHarp 400
+# + plate motors. PyQt6 GUI, 64-bit Python 3.8-3.12.
+#
+# The HydraHarp needs NO pip package: it is driven through hhlib64.dll with
+# ctypes. Install PicoQuant's HydraHarp software (HHLib v3.0.x), which puts the
+# DLL on the system, and use 64-bit Python -- 32-bit Python cannot load it.
+# API reference: https://github.com/PicoQuant/HH400-v3.x-Demos
+# Only one program can hold the device: close the HydraHarp software before
+# connecting from here.
 PyQt6
 pyqtgraph
 numpy
 
 # --- instrument packages -----------------------------------------------------
-srsinst.sr860       # SR865A lock-in driver (pulls in srsgui + python-vxi11)
+srsinst.sr860       # SR865A lock-in driver -- only for the unused lock-in
+                    # path kept from `LIA_mcs2`; not needed to count photons
 pylablib            # Thorlabs KDC101 plate motors (APT over serial)
 pythonnet           # fallback backend for the plate motors (Kinesis .NET)
 #

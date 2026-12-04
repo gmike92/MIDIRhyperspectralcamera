@@ -1,18 +1,22 @@
-"""Main window of the lock-in acquisition app.
+"""Main window of the photon-counting acquisition app.
 
 Same shape as the camera app's `MainWindow` -- instrument tabs on the left, the
 live view filling the rest -- but the live view is a TRACE, not an image: the
-lock-in reading plotted against the commanded stage position, growing point by
+detector reading plotted against the commanded stage position, growing point by
 point as the scan runs.
 
+The detector is a HydraHarp 400 counting photons from an APD. This is the
+`LIA_mcs2` lock-in window with that one instrument swapped: the stage, the
+plate motors, the scan panel and every saved file are unchanged.
+
 Left column
-    Lock-in | Stage | Plate stages | Scan
-        (LockInPanel / MCS2Panel / PlateStagesPanel / LockInScanPanel)
+    Counter | Stage | Plate stages | Scan
+        (HH400Panel / MCS2Panel / PlateStagesPanel / LockInScanPanel)
 
 Right column
     Scan trace   -- value vs stage position, live during a scan, with an
                     optional ghost of the previous scan for comparison.
-    Live monitor -- value vs time, running whenever the lock-in is connected
+    Live monitor -- value vs time, running whenever the counter is connected
                     and no scan is in progress. This is the strip chart that
                     stands in for the camera's live view when lining the
                     experiment up by hand.
@@ -34,7 +38,7 @@ from PyQt6.QtWidgets import (
     QSpinBox, QTabWidget, QVBoxLayout, QWidget,
 )
 
-from ui.lockin_panel import LockInPanel, format_value
+from ui.hh400_panel import HH400Panel, format_value
 from ui.lockin_scan_panel import DEFAULT_SAVE_DIR, LockInScanPanel
 from ui.mcs2_panel import MCS2Panel
 from ui.plate_stages_panel import PlateStagesPanel
@@ -50,12 +54,12 @@ UM_PER_MM = 1000.0
 
 
 class LockInMainWindow(QMainWindow):
-    """MCS2 stage + SR865A lock-in step-scan acquisition."""
+    """MCS2 stage + HydraHarp 400 photon-counting step-scan acquisition."""
 
     def __init__(self, save_dir: str = DEFAULT_SAVE_DIR,
                  simulate: bool = False) -> None:
         super().__init__()
-        self.setWindowTitle("MCS2 + SR865A Lock-in Acquisition")
+        self.setWindowTitle("MCS2 + HydraHarp 400 Photon Counting Acquisition")
         self.resize(1280, 820)
 
         self.save_dir = save_dir
@@ -64,10 +68,10 @@ class LockInMainWindow(QMainWindow):
         self._monitor_t0 = time.time()
         self._previous_scan = None      # (positions, values) of the last finished scan
 
-        self.lockin_panel = LockInPanel()
+        self.detector_panel = HH400Panel()
         self.stage_panel = MCS2Panel()
         self.plate_panel = PlateStagesPanel()
-        self.scan_panel = LockInScanPanel(self.stage_panel, self.lockin_panel,
+        self.scan_panel = LockInScanPanel(self.stage_panel, self.detector_panel,
                                           plate_panel=self.plate_panel,
                                           save_dir=save_dir)
 
@@ -77,8 +81,8 @@ class LockInMainWindow(QMainWindow):
         if simulate:
             # --simulate wires both panels to their fake backends so the whole
             # scan path can be exercised with nothing plugged in.
-            self.lockin_panel.combo_interface.setCurrentIndex(
-                self.lockin_panel.combo_interface.count() - 1)   # "Simulate"
+            self.detector_panel.combo_interface.setCurrentIndex(
+                self.detector_panel.combo_interface.count() - 1)   # "Simulate"
             self.stage_panel.combo_locator.setCurrentIndex(0)  # "Simulate"
             self.plate_panel.chk_sim_all.setChecked(True)
 
@@ -98,7 +102,7 @@ class LockInMainWindow(QMainWindow):
         tabs = QTabWidget()
         tabs.setMinimumWidth(340)
         tabs.setMaximumWidth(380)
-        tabs.addTab(self._make_tab(self.lockin_panel), "Lock-in")
+        tabs.addTab(self._make_tab(self.detector_panel), "Counter")
         tabs.addTab(self._make_tab(self.stage_panel), "Stage")
         tabs.addTab(self._make_tab(self.plate_panel), "Plate stages")
         tabs.addTab(self._make_tab(self.scan_panel), "Scan")
@@ -108,15 +112,15 @@ class LockInMainWindow(QMainWindow):
         right = QVBoxLayout()
         root.addLayout(right, 1)
 
-        title = QLabel("Lock-in Trace")
+        title = QLabel("Photon Counting Trace")
         title.setStyleSheet("font-size: 20px; font-weight: 600;")
         right.addWidget(title)
 
-        self.status_label = QLabel("Connect the lock-in and the stage, then scan.")
+        self.status_label = QLabel("Connect the counter and the stage, then scan.")
         self.status_label.setWordWrap(True)
         right.addWidget(self.status_label)
 
-        # Big live readout: what the lock-in reads right now, and where the
+        # Big live readout: what the counter reads right now, and where the
         # stage is. Deliberately large -- it is read from across the lab bench.
         readout = QHBoxLayout()
         self.value_label = QLabel("--")
@@ -244,9 +248,9 @@ class LockInMainWindow(QMainWindow):
 
     # -- signals -------------------------------------------------------------
     def _connect_signals(self) -> None:
-        self.lockin_panel.sig_status.connect(self._set_status)
-        self.lockin_panel.sig_reading.connect(self._on_reading)
-        self.lockin_panel.combo_channel.currentTextChanged.connect(
+        self.detector_panel.sig_status.connect(self._set_status)
+        self.detector_panel.sig_reading.connect(self._on_reading)
+        self.detector_panel.combo_channel.currentTextChanged.connect(
             self._on_channel_changed)
         self.stage_panel.sig_status.connect(self._set_status)
         self.plate_panel.sig_status.connect(self._set_status)
@@ -265,15 +269,15 @@ class LockInMainWindow(QMainWindow):
         self._clear_monitor()
 
     def _update_axis_labels(self) -> None:
-        channel = self.lockin_panel.channel
-        unit = self.lockin_panel.channel_unit
+        channel = self.detector_panel.channel
+        unit = self.detector_panel.channel_unit
         for plot in (self.scan_plot, self.monitor_plot):
             plot.setLabel("left", channel, units=unit or None)
 
     # -- live monitor --------------------------------------------------------
     def _on_reading(self, value: float) -> None:
         self.value_label.setText(
-            format_value(value, self.lockin_panel.channel_unit))
+            format_value(value, self.detector_panel.channel_unit))
         self._monitor_t.append(time.time() - self._monitor_t0)
         self._monitor_v.append(value)
         self.monitor_curve.setData(np.fromiter(self._monitor_t, dtype=float),
@@ -331,7 +335,7 @@ class LockInMainWindow(QMainWindow):
         if times.size == 0:
             self.lbl_range.setText("range: no samples")
             return
-        unit = self.lockin_panel.channel_unit
+        unit = self.detector_panel.channel_unit
         finite = values[np.isfinite(values)]
         stats = ""
         if finite.size:
@@ -359,10 +363,10 @@ class LockInMainWindow(QMainWindow):
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         stem = os.path.join(save_dir, f"{stamp}.{name}.monitor")
         finite = values[np.isfinite(values)]
-        poll_ms = self.lockin_panel.monitor_timer.interval()
+        poll_ms = self.detector_panel.monitor_timer.interval()
         meta = {
-            "channel": self.lockin_panel.channel,
-            "unit": self.lockin_panel.channel_unit,
+            "channel": self.detector_panel.channel,
+            "unit": self.detector_panel.channel_unit,
             "t_zero_iso": datetime.fromtimestamp(self._monitor_t0).isoformat(),
             "t_zero_epoch_s": float(self._monitor_t0),
             "range_s": [float(times[0]), float(times[-1])],
@@ -391,7 +395,7 @@ class LockInMainWindow(QMainWindow):
     # -- scan trace ----------------------------------------------------------
     def _on_scan_running(self, running: bool) -> None:
         # Hand both instruments over to the scan thread for the duration.
-        self.lockin_panel.freeze(running)
+        self.detector_panel.freeze(running)
         self.stage_panel.freeze(running)
         # The plates must not move while a scan is being recorded.
         self.plate_panel.freeze(running)
@@ -421,7 +425,7 @@ class LockInMainWindow(QMainWindow):
         self.scan_marker.setData([position * UM_PER_MM], [value])
         self.position_label.setText(f"{position:.5f} mm")
         self.value_label.setText(
-            format_value(value, self.lockin_panel.channel_unit))
+            format_value(value, self.detector_panel.channel_unit))
         self.statusBar().showMessage(f"point {i}/{n}", 2000)
 
     def _refresh_scan_curve(self) -> None:
@@ -446,7 +450,7 @@ class LockInMainWindow(QMainWindow):
         peak = int(np.nanargmax(np.abs(values)))
         self._set_status(
             f"{len(positions)} points | extremum "
-            f"{format_value(float(values[peak]), self.lockin_panel.channel_unit)} "
+            f"{format_value(float(values[peak]), self.detector_panel.channel_unit)} "
             f"at {positions[peak] * UM_PER_MM:.3f} µm")
 
     def _export_plot(self) -> None:
@@ -466,7 +470,7 @@ class LockInMainWindow(QMainWindow):
     def closeEvent(self, event) -> None:
         self.plot_timer.stop()
         self.scan_panel.abort()
-        self.lockin_panel.shutdown()
+        self.detector_panel.shutdown()
         self.stage_panel.shutdown()
         self.plate_panel.shutdown()
         super().closeEvent(event)

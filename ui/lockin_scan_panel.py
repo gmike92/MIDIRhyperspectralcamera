@@ -1,7 +1,7 @@
 """Scan panel: sweep the MCS2 stage, record the SR865A at every position.
 
 Owns the scan parameters, the run/stop buttons and saving. The scan itself runs
-on a worker thread (`instruments.lockin_scan.LockInScanner`); progress comes
+on a worker thread (`instruments.lockin_scan.StepScanner`); progress comes
 back through Qt signals so the main window can grow the trace live, point by
 point, exactly the way the camera app grew its interferogram.
 
@@ -41,7 +41,7 @@ from PyQt6.QtWidgets import (
 )
 
 from instruments.lockin_scan import (
-    DEFAULT_DWELL_S, LockInScanner, dwell_warning,
+    DEFAULT_DWELL_S, StepScanner, dwell_warning,
 )
 
 DEFAULT_SAVE_DIR = r"D:\LOCKIN"
@@ -82,11 +82,11 @@ class LockInScanPanel(QWidget):
     sig_running = QtCore.pyqtSignal(bool)
     sig_saved = QtCore.pyqtSignal(str)       # so the worker can report saves
 
-    def __init__(self, stage_panel, lockin_panel, plate_panel=None,
+    def __init__(self, stage_panel, detector_panel, plate_panel=None,
                  save_dir: str = DEFAULT_SAVE_DIR) -> None:
         super().__init__()
         self.stage_panel = stage_panel
-        self.lockin_panel = lockin_panel
+        self.detector_panel = detector_panel
         self.plate_panel = plate_panel
         self.save_dir = save_dir
         self.scanner = None
@@ -318,8 +318,12 @@ class LockInScanPanel(QWidget):
         self.lbl_dwell_check.setStyleSheet("color:#888; font-size:11px;")
         grid.addWidget(self.lbl_dwell_check, 1, 0, 1, 2)
 
+        # Lock-in leftover: a counter has no quadratures. Kept (hidden, off) so
+        # the panel's saved settings and layout stay identical to `LIA_mcs2`,
+        # which keeps merges between the two branches painless.
         self.chk_xyr = QCheckBox("Also record X, Y, R")
-        self.chk_xyr.setChecked(True)
+        self.chk_xyr.setChecked(False)
+        self.chk_xyr.setVisible(False)
         self.chk_xyr.setToolTip(
             "Average the quadratures over the same window, so the scan can be "
             "re-phased afterwards. Free when the recorded channel is X, Y or R "
@@ -452,7 +456,7 @@ class LockInScanPanel(QWidget):
         v.addLayout(dir_row)
 
         v.addWidget(QLabel("Filename"))
-        self.edit_filename = QLineEdit("lockin_scan")
+        self.edit_filename = QLineEdit("counter_scan")
         v.addWidget(self.edit_filename)
 
         self.chk_autosave = QCheckBox("Save automatically when a scan finishes")
@@ -486,15 +490,16 @@ class LockInScanPanel(QWidget):
         spin.setValue(pos)
 
     def _current_tau(self) -> float:
-        """The time constant the estimate is based on: live from the instrument
-        when connected, otherwise whatever the Lock-in tab is showing."""
-        lockin = self.lockin_panel.lockin
-        if lockin.is_connected:
+        """The integration time the estimate is based on -- the counter gate --
+        live from the instrument when connected, otherwise whatever the Counter
+        tab is showing."""
+        detector = self.detector_panel.detector
+        if detector.is_connected:
             try:
-                return float(lockin.time_constant)
+                return float(detector.time_constant)
             except Exception:  # noqa: BLE001
                 pass
-        data = self.lockin_panel.combo_tc.currentData()
+        data = self.detector_panel.combo_tc.currentData()
         return float(data) if data else 0.1
 
     def _update_derived(self, *_a) -> None:
@@ -504,7 +509,7 @@ class LockInScanPanel(QWidget):
             row["lbl_step"].setText(
                 f"{span / (n - 1) * 1000:.3f} µm" if n > 1 else "-- µm")
         points = sum(n for _a, _b, n in ranges)
-        self.lbl_channel.setText(self.lockin_panel.channel)
+        self.lbl_channel.setText(self.detector_panel.channel)
 
         dwell = self.spin_dwell.value()
         tau = self._current_tau()
@@ -515,8 +520,8 @@ class LockInScanPanel(QWidget):
                 "color:#c92a2a; font-size:11px; font-weight:600;")
         else:
             self.lbl_dwell_check.setText(
-                f"{dwell / tau:.0f} × the {tau:g} s time constant"
-                if tau > 0 else "time constant unknown (lock-in offline)")
+                f"{dwell / tau:.0f} readings of {tau:g} s per point"
+                if tau > 0 else "integration time unknown (counter offline)")
             self.lbl_dwell_check.setStyleSheet("color:#888; font-size:11px;")
 
         # ~40 ms of stage move + handshake per point is what this rig measures;
@@ -548,12 +553,12 @@ class LockInScanPanel(QWidget):
     # -- run -----------------------------------------------------------------
     def _start_scan(self) -> None:
         stage = self.stage_panel.stage
-        lockin = self.lockin_panel.lockin
+        detector = self.detector_panel.detector
         if not stage.is_connected:
             self.sig_status.emit("stage not connected")
             return
-        if not lockin.is_connected:
-            self.sig_status.emit("lock-in not connected")
+        if not detector.is_connected:
+            self.sig_status.emit("counter not connected")
             return
         if self._running:
             return
@@ -595,18 +600,19 @@ class LockInScanPanel(QWidget):
                 + ": start and stop are the same position")
             return
 
-        parameter = self.lockin_panel.channel
+        parameter = self.detector_panel.channel
         dwell = self.spin_dwell.value()
-        record_xyr = self.chk_xyr.isChecked()
+        # A photon counter has no quadratures to record alongside the point.
+        record_xyr = False
         return_to_start = self.chk_return.isChecked()
         # Everything the worker needs is read HERE: it must not touch the GUI.
         save_dir = self.edit_save_dir.text().strip() or self.save_dir
-        name = self.edit_filename.text().strip() or "lockin_scan"
+        name = self.edit_filename.text().strip() or "counter_scan"
         autosave = self.chk_autosave.isChecked()
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
 
         self._save_settings()
-        self.scanner = LockInScanner(stage, lockin)
+        self.scanner = StepScanner(stage, detector)
         self._abort = False
         self._extra_meta = {}
         self._cfg_prefix = ""
@@ -808,7 +814,7 @@ class LockInScanPanel(QWidget):
                 self.lbl_saved.setText("nothing to save")
             return ""
         return self._write(self.edit_save_dir.text().strip() or self.save_dir,
-                           self.edit_filename.text().strip() or "lockin_scan")
+                           self.edit_filename.text().strip() or "counter_scan")
 
     def _write(self, save_dir: str, name: str, stamp: str = "",
                suffix: str = "") -> str:
@@ -819,7 +825,7 @@ class LockInScanPanel(QWidget):
         configuration's tag and, when there is more than one stage range, `_r1`,
         `_r2`, ... — and a shared `stamp` keeps one run's files together:
 
-            20261113_142530.lockin_scan_6_19mm_r2.csv
+            20261113_142530.counter_scan_6_19mm_r2.csv
         """
         if self.scanner is None or not self.scanner.has_data():
             return ""
@@ -848,6 +854,15 @@ class LockInScanPanel(QWidget):
                 if "x" in data:
                     columns += ["x", "y", "r"]
                     arrays += [data["x"], data["y"], data["r"]]
+                else:
+                    # `r` repeats `value`. The offline analysis in
+                    # PhD/Python/CUNY reads the `r` column of every scan this
+                    # app writes (read_csv_lia), and a counter scan has no
+                    # quadratures to put there -- so the magnitude goes in
+                    # under both names and those scripts keep working
+                    # unchanged on counter data.
+                    columns += ["r"]
+                    arrays += [data["values"]]
                 writer.writerow(columns)
                 writer.writerows(zip(*arrays))
             np.savez(stem + ".npz", **{k: v for k, v in data.items() if v is not None},

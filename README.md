@@ -1,10 +1,15 @@
-# MIDIR Lock-in Acquisition (`LIA_mcs2`)
+# MIDIR Photon-counting Acquisition (`HH400_mcs2`)
 
-A PyQt6 acquisition application for **step-scan lock-in measurements**: a
-**SmarAct MCS2** stage is swept from a start to a stop position in N steps and a
-**Stanford Research SR865A** lock-in amplifier is read at every position,
-building an intensity trace against stage position. The TWINS wedge sits on the
-MCS2 stage, so this sweep is the interferometer scan.
+A PyQt6 acquisition application for **step-scan photon-counting measurements**:
+a **SmarAct MCS2** stage is swept from a start to a stop position in N steps and
+an **APD on a PicoQuant HydraHarp 400** is read at every position, building an
+intensity trace against stage position. The TWINS wedge sits on the MCS2 stage,
+so this sweep is the interferometer scan.
+
+This branch is `LIA_mcs2` with the detector swapped: the SR865A lock-in is
+replaced by the counter and **nothing else changes** -- same stage, same plate
+motors, same scan panel, same saved files. The lock-in driver and panel are
+still in the tree, unused, so the two branches stay easy to merge.
 
 Three identical **Thorlabs MTS50-Z8** plate motors (KDC101 controllers) can
 insert optics into the beam, and the whole sweep can be repeated once per
@@ -30,13 +35,15 @@ instrument packages installed.
   main_lockin.py          entry point  (--simulate)
   ui/
     lockin_window.py        orchestrator: tabs, scan trace, live monitor, saving
-    lockin_panel.py         SR865A connection, demodulator settings, reading
+    hh400_panel.py          HydraHarp connection, CFD + gate settings, reading
+    lockin_panel.py         SR865A panel -- UNUSED on this branch
     mcs2_panel.py           MCS2 connection, referencing, manual moves
     plate_stages_panel.py   three KDC101 plate motors (per-motor serial)
     lockin_scan_panel.py    scan parameters, dwell time, plate configurations, save
     device_controller.py    runs blocking driver calls on a worker thread
   instruments/
-    lockin_sr860.py         SR865A over VXI-11 / VISA / raw TCP / simulate
+    hydraharp_hh400.py      HydraHarp 400 through hhlib64.dll, or simulate
+    lockin_sr860.py         SR865A driver -- UNUSED on this branch
     lockin_scan.py          the step-scan engine (move, dwell, average, record)
     mcs2_stage.py           SmarAct MCS2 (smaract.ctl, picometre units)
     kinesis_stage.py        Thorlabs KDC101 plate motor, millimetre interface
@@ -65,11 +72,23 @@ the lock-in measurement and need `scipy` / `pandas` / `Pillow`:
 ## Measurement
 
 **One sweep.** Start, Stop and Steps set the MCS2 geometry. At each position the
-stage is commanded, its arrival is verified against the encoder, and the lock-in
-is then read as fast as the link allows for the **dwell time**; the point is the
-mean of every reading taken, with its standard error and the read count. X, Y
-and R are recorded alongside the chosen channel (free when the channel is one of
-them — a single `SNAP?` returns all three), so a scan can be re-phased offline.
+stage is commanded, its arrival is verified against the encoder, and the counter
+is then read repeatedly for the **dwell time**; the point is the mean of every
+reading taken, with its standard error and the read count. One reading takes one
+**gate**, so `dwell / gate` is how many readings go into a point -- the Scan tab
+says so under the dwell box.
+
+**What is recorded** (Counter tab, "Record"):
+
+| Channel | Unit | How |
+| --- | --- | --- |
+| `Count rate` | cps | the hardware rate meter, averaged over the gate. Gated at 100 ms in the device, so a reading never takes less than that. The default. |
+| `Counts` | counts | photons inside a gate of exactly the chosen length, from a T2 acquisition. Error bar is sqrt(N). |
+| `Sync rate` | cps | the sync input meter, for diagnostics |
+
+No sync signal is needed: the device runs in T2 mode, which time-tags every
+event on its own. Histogram (TCSPC) mode is not used -- there is nothing to
+histogram when the APD watches a continuous beam.
 
 **Plate configurations.** Each plate has an **Out** position (optic clear of the
 beam) and an **In** position (z1, z2, z3), defined once and remembered. Ticking
@@ -94,7 +113,8 @@ aborted run keeps everything acquired up to that point.
 
 | Instrument | How it is reached |
 | --- | --- |
-| SR865A lock-in | VXI-11 over LAN (no runtime needed), VISA (needs NI-VISA or Keysight IO installed system-wide), raw TCP port 23, or simulate |
+| HydraHarp 400 | USB, through `hhlib64.dll` (HHLib v3.0, installed by the HydraHarp software). 64-bit Python only. Or simulate |
+| SR865A lock-in | not used on this branch; see `LIA_mcs2` |
 | MCS2 stage | `smaract.ctl` + SmarActCTL.dll from the MCS2 SDK |
 | KDC101 plate motors | pylablib, else Thorlabs Kinesis .NET through pythonnet |
 
