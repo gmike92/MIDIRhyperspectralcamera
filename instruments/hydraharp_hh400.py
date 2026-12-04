@@ -217,7 +217,8 @@ def _declare(lib) -> None:
         "HH_SetSyncCFD": [i, i, i],
         "HH_SetSyncChannelOffset": [i, i],
         "HH_SetInputCFD": [i, i, i, i],
-        "HH_SetInputChannelOffset": [i, i],
+        # Per channel, unlike the sync offset above: (dev, channel, value).
+        "HH_SetInputChannelOffset": [i, i, i],
         "HH_SetStopOverflow": [i, i, ct.c_uint],
         "HH_GetSyncRate": [i, ct.POINTER(i)],
         "HH_GetCountRate": [i, i, ct.POINTER(i)],
@@ -273,6 +274,7 @@ class HydraHarpHH400:
         self.base_resolution_ps = 0.0
         self._lock = threading.RLock()
         self._last_rate_read = 0.0
+        self._fresh_after = 0.0     # device is settling until this time
         self._sim_position_mm = 0.0
 
         # -- settings (pushed to the device by apply_settings) ---------------
@@ -443,7 +445,8 @@ class HydraHarpHH400:
                 self._check(lib.HH_SetInputChannelOffset(
                     dev, ct.c_int(ch), ct.c_int(self.channel_offset_ps)),
                     "SetInputChannelOffset")
-        # The rate meters are stale for a moment after the divider is written.
+        # Nothing read within RATE_SETTLE_S of writing the divider is valid.
+        self._fresh_after = time.perf_counter() + RATE_SETTLE_S
         self._last_rate_read = time.perf_counter()
 
     def calibrate(self) -> None:
@@ -518,8 +521,22 @@ class HydraHarpHH400:
         return text.value.decode("utf-8", "replace").strip()
 
     # -- reading -------------------------------------------------------------
+    def _wait_settled(self) -> None:
+        """Hold out the settling time after Initialize or SetSyncDiv.
+
+        For RATE_SETTLE_S after either of those the meters do not read true
+        (PicoQuant's demos sleep the same 400 ms), and a T2 acquisition started
+        inside that window counts into a device that is still coming up. Both
+        happen on connect and on Apply, so without this the first point of a
+        scan started straight afterwards reads low.
+        """
+        remaining = self._fresh_after - time.perf_counter()
+        if remaining > 0:
+            time.sleep(remaining)
+
     def _wait_for_fresh_meter(self) -> None:
         """Hold until the rate meters have had a full gate since the last read."""
+        self._wait_settled()
         elapsed = time.perf_counter() - self._last_rate_read
         if 0 <= elapsed < RATE_METER_GATE_S:
             time.sleep(RATE_METER_GATE_S - elapsed)
@@ -576,6 +593,7 @@ class HydraHarpHH400:
             # Poisson, exactly as a real counter would deliver it.
             return int(max(0.0, random.gauss(mean, math.sqrt(max(mean, 1.0)))))
 
+        self._wait_settled()
         lib, dev = self._lib, ct.c_int(self._dev)
         buffer = (ct.c_uint * TTREADMAX)()
         n_actual, flags, ctc = ct.c_int(), ct.c_int(), ct.c_int()
