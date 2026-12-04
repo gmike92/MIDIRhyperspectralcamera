@@ -1,7 +1,7 @@
 """Scan panel: sweep the MCS2 stage, record the SR865A at every position.
 
 Owns the scan parameters, the run/stop buttons and saving. The scan itself runs
-on a worker thread (`instruments.lockin_scan.StepScanner`); progress comes
+on a worker thread (`instruments.step_scan.StepScanner`); progress comes
 back through Qt signals so the main window can grow the trace live, point by
 point, exactly the way the camera app grew its interferogram.
 
@@ -40,7 +40,7 @@ from PyQt6.QtWidgets import (
     QLabel, QLineEdit, QProgressBar, QPushButton, QSpinBox, QVBoxLayout, QWidget,
 )
 
-from instruments.lockin_scan import (
+from instruments.step_scan import (
     DEFAULT_DWELL_S, StepScanner, dwell_warning,
 )
 
@@ -73,7 +73,7 @@ PLATE_SETTLE_TOL_MM = 0.002
 PLATE_MOVE_TIMEOUT_S = 90.0
 
 
-class LockInScanPanel(QWidget):
+class ScanPanel(QWidget):
     """Scan setup, execution and saving."""
 
     sig_progress = QtCore.pyqtSignal(int, int, float, float)
@@ -115,6 +115,10 @@ class LockInScanPanel(QWidget):
         self.sig_status.connect(self.lbl_status.setText)
         self.sig_saved.connect(self.lbl_saved.setText)
 
+        # The group name stays "LockInScan" even though the class was renamed:
+        # it is the key the plate In/Out positions, ranges, dwell and save
+        # folder are already stored under on the lab PC, and renaming it would
+        # silently reset a configured bench to defaults.
         self._settings = QtCore.QSettings("MIR_CAMERA", "LockInScan")
         # Restoring a widget fires its own change signal, which would run
         # _save_settings and write the still-default value of every widget not
@@ -317,18 +321,6 @@ class LockInScanPanel(QWidget):
         self.lbl_dwell_check.setWordWrap(True)
         self.lbl_dwell_check.setStyleSheet("color:#888; font-size:11px;")
         grid.addWidget(self.lbl_dwell_check, 1, 0, 1, 2)
-
-        # Lock-in leftover: a counter has no quadratures. Kept (hidden, off) so
-        # the panel's saved settings and layout stay identical to `LIA_mcs2`,
-        # which keeps merges between the two branches painless.
-        self.chk_xyr = QCheckBox("Also record X, Y, R")
-        self.chk_xyr.setChecked(False)
-        self.chk_xyr.setVisible(False)
-        self.chk_xyr.setToolTip(
-            "Average the quadratures over the same window, so the scan can be "
-            "re-phased afterwards. Free when the recorded channel is X, Y or R "
-            "(one SNAP? gives all of them); otherwise it halves the read rate.")
-        grid.addWidget(self.chk_xyr, 2, 0, 1, 2)
 
         self.chk_return = QCheckBox("Return to start when done")
         self.chk_return.setChecked(False)
@@ -602,8 +594,6 @@ class LockInScanPanel(QWidget):
 
         parameter = self.detector_panel.channel
         dwell = self.spin_dwell.value()
-        # A photon counter has no quadratures to record alongside the point.
-        record_xyr = False
         return_to_start = self.chk_return.isChecked()
         # Everything the worker needs is read HERE: it must not touch the GUI.
         save_dir = self.edit_save_dir.text().strip() or self.save_dir
@@ -630,7 +620,6 @@ class LockInScanPanel(QWidget):
                 start, stop, n,
                 parameter=parameter,
                 dwell_s=dwell,
-                record_xyr=record_xyr,
                 progress=lambda i, t, p, v: self.sig_progress.emit(i, t, p, v),
                 should_abort=lambda: self._abort,
                 status=lambda msg: self.sig_status.emit(self._cfg_prefix + msg))
@@ -851,18 +840,13 @@ class LockInScanPanel(QWidget):
                            "reads", "time_s"]
                 arrays = [data["positions_mm"], data["targets_mm"], data["values"],
                           data["errors"], data["reads"], data["timestamps_s"]]
-                if "x" in data:
-                    columns += ["x", "y", "r"]
-                    arrays += [data["x"], data["y"], data["r"]]
-                else:
-                    # `r` repeats `value`. The offline analysis in
-                    # PhD/Python/CUNY reads the `r` column of every scan this
-                    # app writes (read_csv_lia), and a counter scan has no
-                    # quadratures to put there -- so the magnitude goes in
-                    # under both names and those scripts keep working
-                    # unchanged on counter data.
-                    columns += ["r"]
-                    arrays += [data["values"]]
+                # `r` repeats `value`. The offline analysis in PhD/Python/CUNY
+                # reads the `r` column of every scan this app writes
+                # (read_csv_lia); a counter has no quadratures to put there, so
+                # the magnitude goes in under both names and those scripts keep
+                # working unchanged on counter data.
+                columns += ["r"]
+                arrays += [data["values"]]
                 writer.writerow(columns)
                 writer.writerows(zip(*arrays))
             np.savez(stem + ".npz", **{k: v for k, v in data.items() if v is not None},
@@ -913,8 +897,7 @@ class LockInScanPanel(QWidget):
             val = s.value(key, None)
             if val:
                 widget.setText(str(val))
-        boxes = [("record_xyr", self.chk_xyr),
-                 ("return_to_start", self.chk_return),
+        boxes = [("return_to_start", self.chk_return),
                  ("autosave", self.chk_autosave),
                  ("use_plates", self.chk_use_plates)]
         boxes += [(f"cfg{k}_on", chk) for k, chk in enumerate(self.chk_cfg)]
@@ -932,7 +915,6 @@ class LockInScanPanel(QWidget):
             s.setValue(key, widget.value())
         s.setValue("save_dir", self.edit_save_dir.text())
         s.setValue("filename", self.edit_filename.text())
-        s.setValue("record_xyr", self.chk_xyr.isChecked())
         s.setValue("return_to_start", self.chk_return.isChecked())
         s.setValue("autosave", self.chk_autosave.isChecked())
         s.setValue("use_plates", self.chk_use_plates.isChecked())

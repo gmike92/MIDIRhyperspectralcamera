@@ -8,10 +8,8 @@ panel/driver/scan structure, same stage, same plate motors, same saved files,
 and no camera worker process to start -- both instruments are polled straight
 from the GUI process, and the scan itself runs on one worker thread.
 
-The entry point keeps its name so the shortcuts and run_lockin.bat still work.
-
-    python main_lockin.py                 # real hardware
-    python main_lockin.py --simulate       # no hardware; fake stage + fake signal
+    python main_counter.py                # real hardware
+    python main_counter.py --simulate     # no hardware; fake stage + fake signal
 """
 from __future__ import annotations
 
@@ -20,8 +18,8 @@ import sys
 
 from PyQt6.QtWidgets import QApplication
 
-from ui.lockin_scan_panel import DEFAULT_SAVE_DIR
-from ui.lockin_window import LockInMainWindow
+from ui.scan_panel import DEFAULT_SAVE_DIR
+from ui.counter_window import CounterMainWindow
 
 
 def parse_args() -> argparse.Namespace:
@@ -40,7 +38,7 @@ def parse_args() -> argparse.Namespace:
 def main() -> int:
     args = parse_args()
     app = QApplication(sys.argv)
-    window = LockInMainWindow(save_dir=args.save_dir, simulate=args.simulate)
+    window = CounterMainWindow(save_dir=args.save_dir, simulate=args.simulate)
     window.show()
     return app.exec()
 

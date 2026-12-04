@@ -11,7 +11,7 @@ plate motors, the scan panel and every saved file are unchanged.
 
 Left column
     Counter | Stage | Plate stages | Scan
-        (HH400Panel / MCS2Panel / PlateStagesPanel / LockInScanPanel)
+        (HH400Panel / MCS2Panel / PlateStagesPanel / ScanPanel)
 
 Right column
     Scan trace   -- value vs stage position, live during a scan, with an
@@ -39,7 +39,7 @@ from PyQt6.QtWidgets import (
 )
 
 from ui.hh400_panel import HH400Panel, format_value
-from ui.lockin_scan_panel import DEFAULT_SAVE_DIR, LockInScanPanel
+from ui.scan_panel import DEFAULT_SAVE_DIR, ScanPanel
 from ui.mcs2_panel import MCS2Panel
 from ui.plate_stages_panel import PlateStagesPanel
 
@@ -53,7 +53,7 @@ RANGE_DEFAULT_S = 10.0
 UM_PER_MM = 1000.0
 
 
-class LockInMainWindow(QMainWindow):
+class CounterMainWindow(QMainWindow):
     """MCS2 stage + HydraHarp 400 photon-counting step-scan acquisition."""
 
     def __init__(self, save_dir: str = DEFAULT_SAVE_DIR,
@@ -71,7 +71,7 @@ class LockInMainWindow(QMainWindow):
         self.detector_panel = HH400Panel()
         self.stage_panel = MCS2Panel()
         self.plate_panel = PlateStagesPanel()
-        self.scan_panel = LockInScanPanel(self.stage_panel, self.detector_panel,
+        self.scan_panel = ScanPanel(self.stage_panel, self.detector_panel,
                                           plate_panel=self.plate_panel,
                                           save_dir=save_dir)
 
@@ -348,7 +348,7 @@ class LockInMainWindow(QMainWindow):
     def _save_monitor(self) -> None:
         """Write the live-monitor trace to disk.
 
-        Same folder, timestamp and naming as LockInScanPanel.save, so a monitor
+        Same folder, timestamp and naming as ScanPanel.save, so a monitor
         trace lands beside the scans it belongs to. `time_s` is seconds since the
         monitor was last cleared, which is only meaningful together with the
         absolute `t_zero_*` fields in the JSON sidecar.
@@ -359,7 +359,7 @@ class LockInMainWindow(QMainWindow):
                              + (" range" if self.chk_range.isChecked() else " buffer"))
             return
         save_dir = self.scan_panel.edit_save_dir.text().strip() or self.save_dir
-        name = self.scan_panel.edit_filename.text().strip() or "lockin_scan"
+        name = self.scan_panel.edit_filename.text().strip() or "counter_scan"
         stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
         stem = os.path.join(save_dir, f"{stamp}.{name}.monitor")
         finite = values[np.isfinite(values)]
@@ -455,7 +455,7 @@ class LockInMainWindow(QMainWindow):
 
     def _export_plot(self) -> None:
         save_dir = self.scan_panel.edit_save_dir.text().strip() or self.save_dir
-        name = self.scan_panel.edit_filename.text().strip() or "lockin_scan"
+        name = self.scan_panel.edit_filename.text().strip() or "counter_scan"
         try:
             os.makedirs(save_dir, exist_ok=True)
             stamp = datetime.now().strftime("%Y%m%d_%H%M%S")

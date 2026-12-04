@@ -1,5 +1,5 @@
 """
-lockin_scan.py -- step-scan engine: SmarAct MCS2 stage + a point detector.
+step_scan.py -- step-scan engine: SmarAct MCS2 stage + a point detector.
 
 On this branch the detector is a HydraHarp 400 photon counter
 (`instruments/hydraharp_hh400.py`); on `LIA_mcs2` it is an SR865A lock-in.
@@ -30,7 +30,7 @@ Hardware-only (NO GUI): progress and abort are plain callbacks, so the same
 scanner drives the Qt panel and a headless script.
 
 Usage:
-    from instruments.lockin_scan import StepScanner
+    from instruments.step_scan import StepScanner
     sc = StepScanner(stage, detector)
     pos, val = sc.scan(-0.1, 0.1, 201, parameter="Count rate", dwell_s=0.5)
 """
@@ -48,10 +48,6 @@ DEFAULT_DWELL_S = 0.5
 #: A dwell shorter than this many integration times is flagged: the point is
 #: then one or two readings, too few to mean anything by their spread.
 MIN_DWELL_TAU = 5.0
-
-#: Parameters obtainable from a single `SNAP? X,Y,R`, so recording the
-#: quadratures costs no extra query when the scanned channel is one of them.
-_SNAP_COMPONENTS = {"X": 0, "Y": 1, "R": 2}
 
 #: Floor on the "did the stage actually get there?" tolerance, in mm. The MCS2
 #: closed-loop servo error is well under a micrometre, so 2 um is generous.
@@ -88,9 +84,8 @@ class StepScanner:
         self.values = None          # mean of the selected parameter over the dwell
         self.errors = None          # std dev of the reads averaged into each point
         self.reads = None           # how many reads went into each point
-        self.xyr = None             # (3, N) X, Y, R means, if record_xyr else None
         self.timestamps = None      # s since scan start
-        self.parameter = "R"
+        self.parameter = "Count rate"
         self.metadata = {}
         # Live view of a scan in progress: the full preallocated buffers plus how
         # many points have been filled. `live_trace()` reads these from the GUI
@@ -100,32 +95,18 @@ class StepScanner:
         self._buf_values = None
 
     # -- one point -----------------------------------------------------------
-    def _dwell_and_read(self, parameter: str, dwell_s: float, record_xyr: bool):
+    def _dwell_and_read(self, parameter: str, dwell_s: float):
         """Read for `dwell_s` seconds and average everything.
 
-        Returns (mean, std, n_reads, xyr_means or None). Always takes at least
-        one read, however short the dwell.
+        Returns (mean, std, n_reads). The deadline is checked AFTER a read,
+        so there is always at least one and a point can overrun the dwell by
+        up to one integration time: a half-finished gate is not a reading.
         """
         detector = self.detector
-        # Lock-in only: when the scanned channel is X, Y or R, one SNAP? yields
-        # both the point value and the quadratures -- half the traffic, and all
-        # three from the same instant. A counter has no quadratures and the
-        # counter build of the scan panel never asks for them.
-        snap_only = record_xyr and parameter in _SNAP_COMPONENTS
-        component = _SNAP_COMPONENTS.get(parameter, 0)
-
         vals: list[float] = []
-        trios: list[list[float]] = []
         deadline = time.perf_counter() + max(0.0, float(dwell_s))
         while True:
-            if snap_only:
-                trio = detector.snap("X", "Y", "R")
-                trios.append(trio)
-                vals.append(trio[component])
-            else:
-                vals.append(detector.read_channel(parameter))
-                if record_xyr:
-                    trios.append(detector.snap("X", "Y", "R"))
+            vals.append(detector.read_channel(parameter))
             if time.perf_counter() >= deadline:
                 break
 
@@ -135,18 +116,12 @@ class StepScanner:
             std = math.sqrt(var)
         else:
             std = 0.0
-        xyr_means = None
-        if trios:
-            xyr_means = [sum(col) / len(col) for col in zip(*trios)]
-        elif record_xyr:
-            xyr_means = [float("nan")] * 3
-        return mean, std, len(vals), xyr_means
+        return mean, std, len(vals)
 
     # -- the scan ------------------------------------------------------------
     def scan(self, start_mm: float, stop_mm: float, n_steps: int,
-             parameter: str = "R",
+             parameter: str = "Count rate",
              dwell_s: float = DEFAULT_DWELL_S,
-             record_xyr: bool = True,
              move_timeout_s: float = 30.0,
              position_tolerance_mm: Optional[float] = None,
              progress: Optional[Callable[[int, int, float, float], None]] = None,
@@ -204,7 +179,6 @@ class StepScanner:
             "time_constant_s": tau,
             "filter_slope_dB_oct": slope,
             "dwell_per_tau": (dwell_s / tau) if tau > 0 else None,
-            "record_xyr": bool(record_xyr),
             "position_tolerance_mm": float(position_tolerance_mm),
         }
         self.metadata.update(
@@ -219,7 +193,6 @@ class StepScanner:
         values = np.full(n, np.nan)
         errors = np.full(n, np.nan)
         reads = np.zeros(n, dtype=int)
-        xyr = np.full((3, n), np.nan) if record_xyr else None
         stamps = np.full(n, np.nan)
         taken = 0
         t0 = time.time()
@@ -267,8 +240,7 @@ class StepScanner:
                 detector.set_sim_position(positions[i])
 
             try:
-                mean, std, n_reads, trio = self._dwell_and_read(
-                    parameter, dwell_s, record_xyr)
+                mean, std, n_reads = self._dwell_and_read(parameter, dwell_s)
             except Exception as e:  # noqa: BLE001
                 if status:
                     status(f"detector read failed at {target:.5f} mm: {e}")
@@ -277,8 +249,6 @@ class StepScanner:
             values[i] = mean
             errors[i] = std
             reads[i] = n_reads
-            if xyr is not None and trio is not None:
-                xyr[:, i] = trio
             stamps[i] = time.time() - t0
             taken = i + 1
             self.n_taken = taken        # after the writes: never publish a hole
@@ -290,7 +260,6 @@ class StepScanner:
         self.values = values[:taken]
         self.errors = errors[:taken]
         self.reads = reads[:taken]
-        self.xyr = xyr[:, :taken] if xyr is not None else None
         self.timestamps = stamps[:taken]
         self.metadata["points_taken"] = int(taken)
         self.metadata["duration_s"] = float(time.time() - t0)
@@ -325,15 +294,7 @@ class StepScanner:
             "reads": self.reads,
             "timestamps_s": self.timestamps,
         }
-        if self.xyr is not None:
-            out["x"] = self.xyr[0]
-            out["y"] = self.xyr[1]
-            out["r"] = self.xyr[2]
         return out
-
-
-#: The name this class had while the lock-in was the only detector.
-LockInScanner = StepScanner
 
 
 if __name__ == "__main__":
@@ -344,7 +305,7 @@ if __name__ == "__main__":
     hh = HydraHarpHH400(); hh.connect("sim", "")
     sc = StepScanner(st, hh)
     pos, val = sc.scan(-0.05, 0.05, 11, parameter="Count rate", dwell_s=0.3,
-                       record_xyr=False, status=print)
+                       status=print)
     for p, v, nr in zip(pos, val, sc.reads):
         print(f"{p:+.5f} mm  {v:12.1f} cps  ({nr} reads averaged)")
     hh.disconnect(); st.disconnect()

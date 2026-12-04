@@ -1,8 +1,9 @@
 """HydraHarp 400 control panel -- the acquisition app's signal source.
 
-This is the counter build's replacement for `ui/lockin_panel.py`: connection,
-the discriminator and gate settings that matter for a step scan, and the choice
-of which quantity the scan records (count rate, gated counts, sync rate).
+It holds the connection, the discriminator and gate settings that matter for a
+step scan, and the choice of which quantity the scan records (count rate,
+gated counts, sync rate). On `LIA_mcs2` this panel's place is taken by
+`ui/lockin_panel.py`, which drives an SR865A through the same surface.
 
 The panel owns a `HydraHarpHH400` driver and a `DeviceController`; the main
 window reads `panel.detector` for the scan and `panel.channel` for the quantity

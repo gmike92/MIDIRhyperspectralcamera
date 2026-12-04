@@ -35,3 +35,9 @@ Thumbs.db
 # --- Editor ---
 .vscode/
 .idea/
+
+# --- Not used on this branch ---
+# The vendored SR865A package is tracked on `LIA_mcs2`, not here. The folder
+# stays on disk so switching back to that branch finds it; ignoring it keeps
+# it from being re-added to this one as an embedded git repository.
+instruments/srsinst.sr860/

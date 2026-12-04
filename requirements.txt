@@ -1,4 +1,4 @@
-# Photon-counting acquisition app (main_lockin.py): MCS2 stage + HydraHarp 400
+# Photon-counting acquisition app (main_counter.py): MCS2 stage + HydraHarp 400
 # + plate motors. PyQt6 GUI, 64-bit Python 3.8-3.12.
 #
 # The HydraHarp needs NO pip package: it is driven through hhlib64.dll with
@@ -15,8 +15,6 @@ pyqtgraph
 numpy
 
 # --- instrument packages -----------------------------------------------------
-srsinst.sr860       # SR865A lock-in driver -- only for the unused lock-in
-                    # path kept from `LIA_mcs2`; not needed to count photons
 pylablib            # Thorlabs KDC101 plate motors (APT over serial)
 pythonnet           # fallback backend for the plate motors (Kinesis .NET)
 #
@@ -28,25 +26,14 @@ pythonnet           # fallback backend for the plate motors (Kinesis .NET)
 #  - Thorlabs Kinesis (https://www.thorlabs.com/kinesis) -- supplies the USB
 #    driver both backends need, and the .NET DLLs pythonnet loads.
 #
-# pyvisa is OPTIONAL: only for the VISA (USB/GPIB) transport to the lock-in.
-# It is a wrapper, not a driver -- USB does NOT work from `pip install pyvisa`
-# alone. You also need a VISA runtime installed system-wide (NI-VISA from
-# ni.com, or Keysight IO Libraries), which supplies visa64.dll and the USBTMC
-# driver Windows binds to the instrument. Worse, pyvisa WITHOUT a runtime
-# breaks `import srsinst.sr860` outright: its VisaInterface builds a
-# ResourceManager at class-body scope, so the import raises "Could not locate a
-# VISA implementation". The app survives that (it falls back to talking to
-# vxi11/pyvisa directly), but LAN is the simpler route -- VXI-11 needs no
-# runtime at all.
-#
 # Every instrument link is optional at import time: each driver has a simulate
-# mode, so `python main_lockin.py --simulate` runs the whole scan path with
+# mode, so `python main_counter.py --simulate` runs the whole scan path with
 # nothing installed or plugged in.
 
 # --- offline analysis of saved hyperspectral data ----------------------------
 # analysis_app.py / view_hyperspectral.py / recover_fft.py read .npz cubes
 # acquired with the camera app (which lives on the `main` branch, not here).
-# Not needed to run or scan with the lock-in app.
+# Not needed to run or scan with the counter app.
 scipy
 pandas
 Pillow

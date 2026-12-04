@@ -30,7 +30,7 @@ HydraHarp software or UniHarp -- see `dll_candidates` for where it is looked for
 and the HHLIB_PATH override). The ctypes signatures follow PicoQuant's own demos:
 https://github.com/PicoQuant/HH400-v3.x-Demos -- Windows/64bit/Python.
 
-Interface compatibility: the scan engine (`instruments/lockin_scan.py`) and the
+Interface compatibility: the scan engine (`instruments/step_scan.py`) and the
 panels talk to whatever detector object they are given through a small common
 surface -- `is_connected`, `read_channel(name)`, `time_constant`,
 `filter_slope`, `settings_snapshot()`, `backend`, `set_sim_position()`. This
@@ -631,20 +631,6 @@ class HydraHarpHH400:
         if name == "Sync rate":
             return self.sync_rate()
         return self.averaged_rate()
-
-    #: Alias, for symmetry with the lock-in driver this one replaces.
-    def read_value(self, parameter: str = "Count rate") -> float:
-        return self.read_channel(parameter)
-
-    def snap(self, *parameters):
-        """Not available: there are no quadratures to snap on a counter.
-
-        The scan engine only calls this when `record_xyr` is set, which the
-        counter build of the scan panel never does.
-        """
-        raise NotImplementedError(
-            "a photon counter has no X/Y/R quadratures -- record 'Counts' or "
-            "'Count rate' instead")
 
     # -- simulator -----------------------------------------------------------
     def set_sim_position(self, position_mm: float) -> None:
