@@ -158,7 +158,12 @@ class HH400Panel(QWidget):
         try:
             found = find_devices()
         except OSError as e:            # the DLL itself is missing
-            self._set_status(str(e).splitlines()[0])
+            # Only the first line fits the status label; the rest lists every
+            # path that was tried, which is what actually tells you where the
+            # DLL is, so it goes to the console.
+            print(e)
+            self._set_status(str(e).splitlines()[0]
+                             + "  (full search path printed to the console)")
             return
         if not found:
             self._set_status(

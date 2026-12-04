@@ -113,7 +113,7 @@ aborted run keeps everything acquired up to that point.
 
 | Instrument | How it is reached |
 | --- | --- |
-| HydraHarp 400 | USB, through `hhlib64.dll` (HHLib v3.0, installed by the HydraHarp software). 64-bit Python only. Or simulate |
+| HydraHarp 400 | USB, through `hhlib64.dll` (HHLib v3.0, from the HydraHarp software or UniHarp). 64-bit Python only. Searched for on PATH and under `C:\Program Files[ (x86)]\PicoQuant\*`; set `HHLIB_PATH` to its folder if it lives anywhere else. Or simulate |
 | SR865A lock-in | not used on this branch; see `LIA_mcs2` |
 | MCS2 stage | `smaract.ctl` + SmarActCTL.dll from the MCS2 SDK |
 | KDC101 plate motors | pylablib, else Thorlabs Kinesis .NET through pythonnet |

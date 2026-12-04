@@ -2,8 +2,11 @@
 # + plate motors. PyQt6 GUI, 64-bit Python 3.8-3.12.
 #
 # The HydraHarp needs NO pip package: it is driven through hhlib64.dll with
-# ctypes. Install PicoQuant's HydraHarp software (HHLib v3.0.x), which puts the
-# DLL on the system, and use 64-bit Python -- 32-bit Python cannot load it.
+# ctypes. It comes with PicoQuant's HydraHarp software or UniHarp (HHLib
+# v3.0.x). Use 64-bit Python -- 32-bit Python cannot load it.
+# The DLL is looked for on PATH and in C:\Program Files[ (x86)]\PicoQuant\*,
+# which covers the usual installs (...\UniHarp, ...\HydraHarp-HHLibv30). For
+# anywhere else, set HHLIB_PATH to the folder holding it.
 # API reference: https://github.com/PicoQuant/HH400-v3.x-Demos
 # Only one program can hold the device: close the HydraHarp software before
 # connecting from here.

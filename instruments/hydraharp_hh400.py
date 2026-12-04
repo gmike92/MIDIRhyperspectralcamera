@@ -25,8 +25,9 @@ and builds a decay curve. With a free-running APD and no sync there would be
 nothing to histogram. T2 mode time-tags every event on its own, which is why it
 can be used as an exact gated counter with the sync input left unconnected.
 
-The device is driven through HHLIB v3 (hhlib64.dll, installed by the HydraHarp
-software). The ctypes signatures follow PicoQuant's own demos:
+The device is driven through HHLIB v3 (hhlib64.dll, which comes with PicoQuant's
+HydraHarp software or UniHarp -- see `dll_candidates` for where it is looked for
+and the HHLIB_PATH override). The ctypes signatures follow PicoQuant's own demos:
 https://github.com/PicoQuant/HH400-v3.x-Demos -- Windows/64bit/Python.
 
 Interface compatibility: the scan engine (`instruments/lockin_scan.py`) and the
@@ -48,6 +49,7 @@ point". Nothing else had to learn what a photon counter is.
 from __future__ import annotations
 
 import ctypes as ct
+import glob
 import math
 import os
 import random
@@ -106,31 +108,89 @@ def channel_unit(name: str) -> str:
     return _CHANNELS.get(name, "")
 
 
-def _hhlib():
-    """The HHLib handle, or None with the reason in the exception text.
+#: 32-bit Python would need the 32-bit DLL; it is looked for so the error can
+#: say which one was missing instead of "not found".
+DLL_NAME = "hhlib64.dll" if ct.sizeof(ct.c_void_p) == 8 else "hhlib.dll"
 
-    The DLL ships with the HydraHarp software and is installed into
-    System32/SysWOW64, so a bare name is normally enough; PATH and the default
-    install folder are tried as well, because a PC that only ever ran the
-    LabVIEW demos can have the DLL without the installer having registered it.
+#: Where the DLL is looked for after $HHLIB_PATH and PATH. Each PicoQuant
+#: package that carries HHLib puts it in a folder of its own -- the HydraHarp
+#: software, the HHLib v3 SDK, and UniHarp, which is the current unified
+#: installer (C:\Program Files\PicoQuant\UniHarp) -- and none of them
+#: necessarily copies it to System32, so the install root is globbed instead of
+#: being named folder by folder.
+DLL_GLOBS = [
+    r"C:\Windows\System32\{}",
+    r"C:\Program Files\PicoQuant\*\{}",
+    r"C:\Program Files\PicoQuant\*\*\{}",
+    r"C:\Program Files (x86)\PicoQuant\*\{}",
+    r"C:\Program Files (x86)\PicoQuant\*\*\{}",
+]
+
+#: add_dll_directory handles, kept for the life of the process: the DLL can
+#: load a dependency of its own lazily, long after WinDLL() returned, and that
+#: only works while its folder is still on the search path.
+_dll_dirs = {}
+
+
+def _add_dll_dir(folder: str) -> None:
+    """Let the loader find the DLL's neighbours.
+
+    A DLL found by globbing sits in a folder that is not on PATH, and since
+    Python 3.8 the folder of the DLL being loaded is no longer searched for its
+    dependencies -- without this, a complete installation still fails to load
+    with a bare "could not be found" naming nothing in particular.
     """
+    key = os.path.normcase(folder)
+    if key in _dll_dirs or not os.path.isdir(folder):
+        return
+    try:
+        _dll_dirs[key] = os.add_dll_directory(folder)
+    except (OSError, AttributeError):  # pre-3.8, or vanished between calls
+        pass
+
+
+def dll_candidates() -> list:
+    """Every path worth trying, in order, without duplicates.
+
+    $HHLIB_PATH wins (a folder or the file itself), for an installation in a
+    place nobody could have guessed; then the bare name, which searches PATH;
+    then the known install locations.
+    """
+    paths = []
+    env = os.environ.get("HHLIB_PATH", "").strip().strip('"')
+    if env:
+        paths.append(os.path.join(env, DLL_NAME) if os.path.isdir(env) else env)
+    paths.append(DLL_NAME)
+    for pattern in DLL_GLOBS:
+        paths.extend(sorted(glob.glob(pattern.format(DLL_NAME))))
+    out, seen = [], set()
+    for p in paths:
+        key = os.path.normcase(p)
+        if key not in seen:
+            seen.add(key)
+            out.append(p)
+    return out
+
+
+def _hhlib():
+    """The HHLib handle, or an OSError carrying every path that was tried."""
     if os.name != "nt":
         return ct.CDLL("libhh400.so")
     tried = []
-    candidates = [
-        "hhlib64.dll" if ct.sizeof(ct.c_void_p) == 8 else "hhlib.dll",
-        r"C:\Windows\System32\hhlib64.dll",
-        r"C:\Program Files\PicoQuant\HydraHarp-HHLibv30\hhlib64.dll",
-    ]
-    for name in candidates:
+    for path in dll_candidates():
+        if os.path.dirname(path):
+            _add_dll_dir(os.path.dirname(os.path.abspath(path)))
         try:
-            return ct.WinDLL(name)
+            return ct.WinDLL(path)
         except OSError as e:  # noqa: PERF203
-            tried.append(f"{name}: {e}")
+            tried.append(f"{path}: {e}")
+    bits = 64 if ct.sizeof(ct.c_void_p) == 8 else 32
     raise OSError(
-        "hhlib64.dll not found -- install the HydraHarp software (HHLib v3.0) "
-        "from PicoQuant, and use 64-bit Python with the 64-bit DLL.\n  "
-        + "\n  ".join(tried))
+        f"{DLL_NAME} not found -- set the HHLIB_PATH environment variable to "
+        f"the folder that holds it.\n"
+        f"It comes with PicoQuant's HydraHarp software or UniHarp (HHLib "
+        f"v3.0); this is {bits}-bit Python, so it needs the {bits}-bit DLL.\n"
+        f"Tried:\n  " + "\n  ".join(tried))
 
 
 def _declare(lib) -> None:
