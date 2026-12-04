@@ -617,7 +617,7 @@ ax_Tot.plot(wavelength2, spectrum_roi2/np.max(spectrum_roi2), color='blue', line
 
 #%% ------------------------------------------------------
 # Read interferograms from single scans 
-position, interf = read_csv_interf(r"C:\Users\marti\Desktop\Lab_temp\CUNY\YVO\single scans\twins_scan_20261030_153654_deuterium.csv")
+position, interf = read_csv_interf(r"C:\Users\marti\Desktop\Lab_temp\CUNY\YVO\20261202_ enhanced_res_test\3 slits_new target\3 slits_new target\20261202_123449.tripleslits_newTarget_none_r1.csv")
     # Plot
 fig, ax = plt.subplots(figsize=(6, 5))
 ax.plot(position, interf, color='blue', linewidth=1.5)
@@ -627,12 +627,12 @@ ax.yaxis.set_label_position("right")
 ax.tick_params(axis='both', labelsize=16, labelright=False, labelleft=False,  direction='in')
 ax.grid(False)
 
-# Crop position and interferogram consistently
-position_original = np.asarray(position)
-interf_original = np.asarray(interf)
+# # Crop position and interferogram consistently
+# position_original = np.asarray(position)
+# interf_original = np.asarray(interf)
 
-position = position_original[950:]
-interf = interf_original[950:]
+# position = position_original[950:]
+# interf = interf_original[950:]
 
 # Interferogram processing
 baseline = np.mean(interf)
@@ -681,7 +681,7 @@ fig, ax = plt.subplots(figsize=(6, 5))
 ax.plot(pseudo, abs(spec), color='blue', linewidth=1.5,
         label='Spectrum')
 
-ax.set_xlabel('Pseudo-frequency [mm-1]', fontsize=20)
+ax.set_xlabel('Pseudo-frequency [mm^-1]', fontsize=20)
 ax.set_ylabel('Intensity (a.u.)', fontsize=20)
 
 ax.tick_params(axis='both', labelsize=16, direction='in')
@@ -689,7 +689,7 @@ ax.grid(False)
 #%%
 # Read spectral calibration file
 fileCal = pd.read_csv(
-    r"C:\Users\marti\OneDrive - Politecnico di Milano\PhD\Python\CUNY\MIDIRhyperspectralcamera\Twins\ASRC calibration\parameters_cal.txt",
+    r"C:\Users\marti\OneDrive - Politecnico di Milano\MAGISTRALE\Thesis\MatLab\Calibration\Edelweiss - CUNY\Calibration_261129.txt",
     sep='\t',
     header=None
 )
@@ -716,19 +716,17 @@ interp_func = interp1d(
 # Interpolate spectral calibration
 wave = interp_func(pseudo)
 
-# Plot spectrum
 fig, ax = plt.subplots(figsize=(6, 5))
 
 ax.plot(wave, np.abs(spec))
 
 ax.set_xlabel('Wavelength [um]', fontsize=20)
 ax.set_ylabel('|FT| (a.u.)', fontsize=20)
-ax.set_xlim(0.4, 1)
+ax.set_xlim(0.45, 0.6)
 
 ax.tick_params(axis='both', labelsize=16, direction='in')
 
 plt.show()
-
 #%% Analysis for extended resolution
 # Read csv file with temporal trace from lock in 
 
