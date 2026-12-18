@@ -49,15 +49,35 @@ except Exception:  # noqa: BLE001
     StokesApp = None
 
 
+# Fourier-transform choices offered BOTH by the Interferogram/Recompute panel
+# and by the dialog that builds a spectral cube from a raw-only dataset, so
+# the two can never drift apart.
+APOD_TYPES = ["happ-genzel", "blackman-harris-3", "blackman-harris-4",
+              "triangular", "boxcar"]
+CENTER_METHODS = ["envelope (field)", "barycentre (per-pixel)"]
+#: Apodization centre selected on startup, everywhere it is offered: the
+#: per-pixel barycentre, which follows a ZPD that drifts across the field of
+#: view instead of imposing one centre burst on the whole frame.
+DEFAULT_CENTER_METHOD = "barycentre (per-pixel)"
+#: Wavelength range (um) offered when a dataset carries no spectral axis to
+#: take one from -- the MIDIR band.
+DEFAULT_WL_RANGE_UM = (8.0, 14.0)
+
+
 # ---------------------------------------------------------------------------
 # File helpers (read metadata cheaply; load cube on demand)
 # ---------------------------------------------------------------------------
 def _npz_info(path):
     info = {"path": path, "z": float("nan"), "angle": float("nan"),
-            "wavelengths": None, "metadata": {}, "mask": None, "has_cube": False}
+            "wavelengths": None, "metadata": {}, "mask": None,
+            "has_cube": False, "has_raw": False}
     with np.load(path, allow_pickle=True) as d:
         files = set(d.files)
         info["has_cube"] = "spectrum_cube" in files
+        # A file with no spectral cube is still usable if it kept the
+        # temporal one: the spectra are computed on demand.
+        info["has_raw"] = bool(
+            {"raw_interferogram", "raw_interferograms"} & files)
         if "wavelengths" in files:
             info["wavelengths"] = np.asarray(d["wavelengths"])
         for key, npz_key in (("z", "z_value_mm"), ("angle", "angle_value_deg")):
@@ -90,7 +110,9 @@ def _infos_from_file(path):
     tagged with a `map_index`. Returns a list."""
     with np.load(path, allow_pickle=True) as d:
         files = set(d.files)
-        if "spectrum_cubes" in files:
+        has_spec = "spectrum_cubes" in files
+        has_raw = "raw_interferograms" in files
+        if has_spec or has_raw:
             wl = np.asarray(d["wavelengths"]) if "wavelengths" in files else None
             meta = {}
             if "metadata" in files:
@@ -98,6 +120,9 @@ def _infos_from_file(path):
                     meta = dict(d["metadata"].item())
                 except Exception:  # noqa: BLE001
                     meta = {}
+            # `z_values` is what says how many maps a stacked file holds. A
+            # raw-only file without it is read as a single map rather than
+            # decompressing the whole interferogram stack just to count it.
             zvals = (np.asarray(d["z_values"]).ravel() if "z_values" in files
                      else np.array([np.nan]))
             masks = d["saturation_masks"] if "saturation_masks" in files else None
@@ -106,7 +131,8 @@ def _infos_from_file(path):
                 z = float(zvals[i])
                 out.append({"path": path, "map_index": i, "z": z,
                             "angle": float("nan"),   # stacked cubes carry no angle
-                            "wavelengths": wl, "metadata": meta, "has_cube": True,
+                            "wavelengths": wl, "metadata": meta,
+                            "has_cube": has_spec, "has_raw": has_raw,
                             "mask": (np.asarray(masks[i]) if masks is not None
                                      and i < len(masks) else None)})
             return out
@@ -116,7 +142,13 @@ def _infos_from_file(path):
 def _load_cube(path, map_index=None):
     """Load ONE spectral cube (n_freq, h, w). Supports per-position files
     (`spectrum_cube`) and whole-cube files (`spectrum_cubes` stacked over z,
-    selected by `map_index`)."""
+    selected by `map_index`).
+
+    None means the file holds no spectral cube. When it holds the temporal
+    one instead, `ZSeriesAnalyzer._cube_from_raw` builds the spectral cube
+    from it (asking for the transform parameters first); this function stays
+    a plain reader because the batch paths call it with no GUI to ask in.
+    """
     with np.load(path, allow_pickle=True) as d:
         if "spectrum_cube" in d.files:
             return np.asarray(d["spectrum_cube"], dtype=np.float32)
@@ -314,6 +346,92 @@ def _group_experiments(paths):
 # ---------------------------------------------------------------------------
 # Main window
 # ---------------------------------------------------------------------------
+class RawFTDialog(QtWidgets.QDialog):
+    """Ask how to turn a temporal hypercube into a spectral one.
+
+    Shown when the chosen dataset stores `raw_interferogram(s)` but no
+    `spectrum_cube(s)`. The fields, their units and their defaults are the
+    ones in the Interferogram/Recompute panel, so a cube built here and one
+    recomputed there from the same numbers agree exactly.
+    """
+
+    def __init__(self, parent=None, pos=None, n_pos=None):
+        super().__init__(parent)
+        self.setWindowTitle("Compute the spectra from the interferograms")
+        lo = float(np.min(pos)) if pos is not None and len(pos) else 0.0
+        hi = float(np.max(pos)) if pos is not None and len(pos) else 1.0
+
+        self.apod = QtWidgets.QComboBox(); self.apod.addItems(APOD_TYPES)
+        self.center = QtWidgets.QComboBox(); self.center.addItems(CENTER_METHODS)
+        self.center.setCurrentText(DEFAULT_CENTER_METHOD)
+        self.center.setToolTip(
+            "Apodization centre:\n"
+            "- envelope (field): one ZPD for the whole frame (robust).\n"
+            "- barycentre (per-pixel): each pixel's own I2 barycentre, so a "
+            "ZPD that varies across the field is followed per pixel (default "
+            "here).")
+        self.wl0 = QtWidgets.QDoubleSpinBox(); self.wl0.setRange(0.1, 100)
+        self.wl1 = QtWidgets.QDoubleSpinBox(); self.wl1.setRange(0.1, 100)
+        for sp, v in zip((self.wl0, self.wl1), DEFAULT_WL_RANGE_UM):
+            sp.setSuffix(" \u00b5m"); sp.setDecimals(3); sp.setValue(float(v))
+        self.nfreq = QtWidgets.QSpinBox(); self.nfreq.setRange(0, 8192)
+        self.nfreq.setSpecialValueText("Auto")
+        self.nfreq.setToolTip("Number of spectral points. Auto = one per "
+                              "measured interferogram sample.")
+        # The interferogram length to transform, as the shaded FT window in
+        # the Recompute panel: a sub-range of the measured wedge travel.
+        self.win0 = QtWidgets.QDoubleSpinBox(); self.win1 = QtWidgets.QDoubleSpinBox()
+        for sp, v in ((self.win0, lo), (self.win1, hi)):
+            sp.setDecimals(4); sp.setSuffix(" mm")
+            sp.setRange(min(lo, hi), max(lo, hi)); sp.setValue(float(v))
+            sp.valueChanged.connect(self._update_len)
+        self.lbl_len = QtWidgets.QLabel()
+        self.lbl_len.setStyleSheet("color:#888;")
+
+        form = QtWidgets.QFormLayout()
+        form.addRow("Apodization", self.apod)
+        form.addRow("Apod. centre", self.center)
+        form.addRow("\u03bb from", self.wl0)
+        form.addRow("\u03bb to", self.wl1)
+        form.addRow("N spectral points", self.nfreq)
+        form.addRow("Interferogram from", self.win0)
+        form.addRow("Interferogram to", self.win1)
+        form.addRow("", self.lbl_len)
+
+        head = QtWidgets.QLabel(
+            "This dataset holds only the raw interferograms"
+            + (f" ({int(n_pos)} wedge positions)" if n_pos else "")
+            + ". Choose how to transform them into a spectral hypercube.\n"
+            "The same settings are used for every Z/angle in the dataset, and "
+            "can be changed afterwards in the Interferogram / Recompute tab.")
+        head.setWordWrap(True)
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.StandardButton.Ok
+            | QtWidgets.QDialogButtonBox.StandardButton.Cancel)
+        buttons.accepted.connect(self.accept); buttons.rejected.connect(self.reject)
+
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(head); lay.addLayout(form); lay.addWidget(buttons)
+        self._update_len()
+
+    def _update_len(self, *a):
+        a_, b = sorted((self.win0.value(), self.win1.value()))
+        self.lbl_len.setText(f"length {b - a_:.4f} mm  \u2014  a LONGER window "
+                             f"gives finer spectral detail")
+
+    def values(self) -> dict:
+        """The chosen parameters, in the form compute_hyperspectral wants."""
+        wl0, wl1 = sorted((self.wl0.value(), self.wl1.value()))
+        return {"apod": self.apod.currentText(),
+                "center": ("barycenter"
+                           if self.center.currentText().startswith("bary")
+                           else "envelope"),
+                "center_label": self.center.currentText(),
+                "wl0": wl0, "wl1": wl1,
+                "nfreq": int(self.nfreq.value()),
+                "window": list(sorted((self.win0.value(), self.win1.value())))}
+
+
 class ZSeriesAnalyzer(QtWidgets.QMainWindow):
     def __init__(self) -> None:
         super().__init__()
@@ -348,6 +466,11 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
         # instant instead of re-reading + decompressing a big .npz. Capped by
         # BOTH item count and total bytes so huge cubes can't blow up RAM.
         self._cube_cache = OrderedDict()   # z_index -> (wl, cube)
+        # Cubes computed from a raw-only dataset: (path, map_index) -> (wl,
+        # cube). Same eviction policy as the cache above, so recomputing is
+        # not repeated every time the display cache is cleared.
+        self._computed = OrderedDict()
+        self._raw_params = None   # answers of RawFTDialog, one set per dataset
         self._raw_cache = OrderedDict()    # z_index -> (positions, raw_interferogram, calibrated)
         self.sel_pixels = []           # list of (row, col) clicked pixels
         self.recompute_on = False      # compute map from raw interferogram window
@@ -471,8 +594,7 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
         ctl = QtWidgets.QHBoxLayout()
         self.combo_map = QtWidgets.QComboBox()
         self.combo_map.addItems(["λ slice", "Interferogram slice", "Peak λ",
-                                 "Peak intensity", "SAM", "RGB",
-                                 "K-means", "Continuum line"])
+                                 "Peak intensity", "SAM", "RGB", "K-means"])
         self.combo_map.currentTextChanged.connect(self._on_map_changed)
         self.combo_cmap = QtWidgets.QComboBox()
         self.combo_cmap.addItems(["grey", "inferno", "viridis", "magma", "turbo", "jet"])
@@ -628,25 +750,6 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
             lambda *_: self.refresh_map() if self.combo_map.currentText() == "K-means" else None)
         pr.addRow("K-means clusters", self.spin_clusters)
 
-        # --- Continuum subtraction (Map = "Continuum line"): per pixel, subtract a
-        #     linear continuum estimated from two shoulder bands and average the
-        #     residual over the line band -> isolates a narrow emission line.
-        def _band(lo, hi):
-            a = QtWidgets.QDoubleSpinBox(); b = QtWidgets.QDoubleSpinBox()
-            for s, v in ((a, lo), (b, hi)):
-                s.setDecimals(3); s.setRange(0.1, 100.0); s.setSuffix(" µm"); s.setValue(v)
-                s.valueChanged.connect(self._on_continuum_changed)
-            row = QtWidgets.QWidget(); box = QtWidgets.QHBoxLayout(row)
-            box.setContentsMargins(0, 0, 0, 0)
-            box.addWidget(a); box.addWidget(QtWidgets.QLabel("–")); box.addWidget(b)
-            return row, a, b
-        line_row, self.spin_line0, self.spin_line1 = _band(3.965, 4.050)
-        lsh_row, self.spin_lsh0, self.spin_lsh1 = _band(3.900, 3.955)
-        rsh_row, self.spin_rsh0, self.spin_rsh1 = _band(4.060, 4.120)
-        pr.addRow("Line band", line_row)
-        pr.addRow("Left shoulder", lsh_row)
-        pr.addRow("Right shoulder", rsh_row)
-
         # False-colour RGB (Map = "RGB"): each pixel's spectrum is projected onto
         # the hsiAnalysis R/G/B response curves (RGB_Transmission), so colour
         # reflects the whole spectral shape (over the current λ range). No per-band
@@ -704,18 +807,22 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
         ig.addLayout(pb)
         form = QtWidgets.QFormLayout()
         self.r_apod = QtWidgets.QComboBox()
-        self.r_apod.addItems(["gaussian", "happ-genzel", "blackman-harris-3",
-                              "blackman-harris-4", "boxcar"])
+        # SYMMETRIC FTIR windows centred at the ZPD (no width parameter),
+        # plus this branch's own "gaussian" (sigma = compute_hyperspectral's
+        # apod_width default x the scan range). Gaussian stays FIRST so the
+        # recompute panel still opens on the window it has always used here.
+        self.r_apod.addItems(["gaussian"] + APOD_TYPES)
         # How the apodization ZPD centre is found: one field-wide centre-burst
         # (envelope of the signed spatial sum), or an independent I^2 barycentre
         # per pixel (follows a ZPD that drifts across the field of view).
         self.r_center = QtWidgets.QComboBox()
-        self.r_center.addItems(["envelope (field)", "barycentre (per-pixel)"])
+        self.r_center.addItems(CENTER_METHODS)
+        self.r_center.setCurrentText(DEFAULT_CENTER_METHOD)
         self.r_center.setToolTip(
             "Apodization centre:\n"
-            "• envelope (field): one ZPD for the whole frame (robust, default).\n"
+            "• envelope (field): one ZPD for the whole frame (robust).\n"
             "• barycentre (per-pixel): each pixel's own I² barycentre, so a ZPD "
-            "that varies across the field is followed per pixel.")
+            "that varies across the field is followed per pixel (default).")
         self.r_wl0 = QtWidgets.QDoubleSpinBox(); self.r_wl0.setRange(0.1, 100); self.r_wl0.setSuffix(" µm")
         self.r_wl1 = QtWidgets.QDoubleSpinBox(); self.r_wl1.setRange(0.1, 100); self.r_wl1.setSuffix(" µm")
         self.r_nfreq = QtWidgets.QSpinBox(); self.r_nfreq.setRange(0, 8192)
@@ -924,7 +1031,10 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
             for p in paths:
                 try:
                     for i in _infos_from_file(p):
-                        if i["has_cube"] and i["wavelengths"] is not None:
+                        # A file with only the temporal hypercube is kept:
+                        # its spectra are computed below / on demand.
+                        if ((i["has_cube"] and i["wavelengths"] is not None)
+                                or i.get("has_raw")):
                             infos.append(i)
                 except Exception as e:  # noqa: BLE001
                     print("skip", p, e)
@@ -933,6 +1043,23 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
                 return
             infos.sort(key=lambda i: (np.isnan(i["z"]), i["z"],
                                       np.isnan(i["angle"]), i["angle"]))
+            # New dataset -> ask again how to transform it, if it needs it.
+            self._raw_params = None
+            self._computed.clear()
+            if infos[0]["wavelengths"] is None:
+                # Raw-only dataset: there is no wavelength axis yet and every
+                # lambda control below needs one, so the first spectral cube is
+                # built now. Cancelling the dialog loads nothing and leaves the
+                # dataset that is already open untouched.
+                wl_first, _ = self._cube_from_raw(infos[0])
+                if wl_first is None:
+                    self.statusBar().showMessage(
+                        "This dataset holds only raw interferograms and the "
+                        "spectra were not computed \u2014 nothing loaded.", 8000)
+                    return
+                for i in infos:
+                    if i["wavelengths"] is None:
+                        i["wavelengths"] = wl_first
             self.infos = infos
             self._build_grid(infos)
             self.wavelengths = np.asarray(infos[0]["wavelengths"])
@@ -1154,7 +1281,91 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
         cube = _load_cube(self.infos[zi]["path"], self.infos[zi].get("map_index"))
         wl = self.infos[zi].get("wavelengths")
         wl = np.asarray(wl) if wl is not None else self._saved_wavelengths
+        if cube is None and self.infos[zi].get("has_raw"):
+            # No spectral cube stored: build it from the temporal one.
+            wl_c, cube = self._cube_from_raw(self.infos[zi])
+            if wl_c is not None:
+                wl = np.asarray(wl_c)
         return wl, cube
+
+    # -- spectra from a dataset that stored only interferograms ------------
+    def _cube_from_raw(self, info):
+        """(wavelengths, cube) for a file holding no spectral cube, or
+        (None, None) if it has no interferogram either or the user cancelled.
+
+        The transform parameters are asked ONCE per dataset and reused for
+        every Z/angle in it, so a stack is not one dialog per file, and each
+        computed cube is cached so clearing the display cache does not pay
+        for the DFT again.
+        """
+        key = (info["path"], info.get("map_index"))
+        if key in self._computed:
+            self._computed.move_to_end(key)
+            return self._computed[key]
+        try:
+            with np.load(info["path"], allow_pickle=True) as d:
+                raw, pos, calibrated = _read_raw(d, info.get("map_index"))
+        except Exception as e:  # noqa: BLE001
+            print("raw load:", e)
+            return None, None
+        if raw is None or pos is None or np.ndim(raw) != 3:
+            return None, None
+        params = self._raw_ft_params(pos)
+        if params is None:
+            return None, None
+        if self.proc is None:
+            self.proc = HyperspectralProcessor()
+        QtWidgets.QApplication.setOverrideCursor(QtCore.Qt.CursorShape.WaitCursor)
+        try:
+            wl, cube = self.proc.compute_hyperspectral(
+                pos, raw, wl_start=params["wl0"], wl_stop=params["wl1"],
+                n_freq=resolve_n_points(len(pos), manual=params["nfreq"]),
+                apod_type=params["apod"], ft_window_mm=params["window"],
+                expected_zero_mm=DEFAULT_ZPD_MM, search_mm=DEFAULT_ZPD_WINDOW_MM,
+                positions_calibrated=calibrated,
+                center_method=params["center"])
+        except Exception as e:  # noqa: BLE001
+            self.statusBar().showMessage(f"could not compute the spectra: {e}",
+                                         8000)
+            return None, None
+        finally:
+            QtWidgets.QApplication.restoreOverrideCursor()
+        if cube is None or wl is None:
+            return None, None
+        self._computed[key] = (np.asarray(wl, dtype=float),
+                               np.asarray(cube, dtype=np.float32))
+        self._trim_cache(self._computed)
+        self.statusBar().showMessage(
+            f"computed {len(wl)} spectral points from "
+            f"{len(pos)} interferogram samples "
+            f"({params['apod']}, {params['center_label']})", 6000)
+        return self._computed[key]
+
+    def _raw_ft_params(self, pos):
+        """The RawFTDialog answers for this dataset, asking the first time.
+
+        The answers are mirrored into the Interferogram/Recompute panel, so
+        ticking Recompute afterwards starts from exactly what was used here
+        instead of silently changing the spectra.
+        """
+        if self._raw_params is not None:
+            return self._raw_params
+        dlg = RawFTDialog(self, pos=pos, n_pos=len(pos))
+        if dlg.exec() != QtWidgets.QDialog.DialogCode.Accepted:
+            return None
+        self._raw_params = p = dlg.values()
+        for wdg, value in ((self.r_apod, p["apod"]),
+                           (self.r_center, p["center_label"])):
+            wdg.blockSignals(True); wdg.setCurrentText(value)
+            wdg.blockSignals(False)
+        for spin, value in ((self.r_wl0, p["wl0"]), (self.r_wl1, p["wl1"]),
+                            (self.r_nfreq, p["nfreq"])):
+            spin.blockSignals(True); spin.setValue(value)
+            spin.blockSignals(False)
+        self.win_region.blockSignals(True)
+        self.win_region.setRegion(p["window"])
+        self.win_region.blockSignals(False)
+        return self._raw_params
 
     @staticmethod
     def _trim_cache(cache):
@@ -1341,7 +1552,7 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
 
     def _center_method(self):
         """The apodization-centre method selected in the recompute panel:
-        'barycenter' (per-pixel) or 'envelope' (field-wide, default)."""
+        'barycenter' (per-pixel, the default) or 'envelope' (field-wide)."""
         return ("barycenter" if self.r_center.currentText().startswith("bary")
                 else "envelope")
 
@@ -1584,7 +1795,7 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
     # -- map display ----------------------------------------------------------
     def _on_map_changed(self, *a):
         # Switching map mode refreshes both the image and the spectra panel (so
-        # e.g. the per-cluster spectra / continuum bands appear with their map).
+        # e.g. the per-cluster spectra appear with their map).
         # The delay-position slider is only relevant to the interferogram slice.
         is_ifg = self.combo_map.currentText() == "Interferogram slice"
         self.dlyrow.setVisible(is_ifg)
@@ -1619,17 +1830,6 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
         # Instant label; debounce the (cheap) frame swap so a drag stays smooth.
         self._update_dly_label()
         self._wl_timer.start(_WL_DEBOUNCE_MS)
-
-    def _continuum_bands(self):
-        """(line, left_shoulder, right_shoulder) wavelength bands, each (lo, hi)."""
-        return (tuple(sorted((self.spin_line0.value(), self.spin_line1.value()))),
-                tuple(sorted((self.spin_lsh0.value(), self.spin_lsh1.value()))),
-                tuple(sorted((self.spin_rsh0.value(), self.spin_rsh1.value()))))
-
-    def _on_continuum_changed(self, *a):
-        if self.combo_map.currentText() == "Continuum line":
-            self.refresh_map()
-            self.update_spectra()          # move the shaded band overlays
 
     def _apply_cmap(self, *a):
         cm = _get_cmap(self.combo_cmap.currentText())
@@ -1694,15 +1894,6 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
             self._kmeans_map(ccube)        # cluster + store labels
             self.iv.setImage(self._labels_to_rgb(self._kmeans_labels, self._kmeans_k),
                              autoLevels=False, levels=(0, 1))
-        elif mode == "Continuum line":
-            # uses absolute wavelength bands -> the FULL cube/axis, not the λ-limit
-            ln, ls, rs = self._continuum_bands()
-            img = A.continuum_line_image(cube, self.wavelengths, ln, ls, rs)
-            if img is None:
-                self.statusBar().showMessage(
-                    "Continuum bands are outside the dataset's wavelength range.")
-            else:
-                self._set_map_image(self._gamma(img, gamma))
         self.iv.ui.roiPlot.hide()
         self.lbl_wl.setText(f"{self.wavelengths[self.wl_slider.value()]:.3f} µm"
                             if mode == "λ slice" else f"[{mode}]")
@@ -2442,17 +2633,6 @@ class ZSeriesAnalyzer(QtWidgets.QMainWindow):
                 and self._kmeans_labels is not None
                 and self._kmeans_labels.shape == cube.shape[1:]):
             self._plot_cluster_spectra(cube, wl)
-        # Continuum-line mode: shade the line band + the two shoulder bands so the
-        # user can position them on the resonance / clean continuum.
-        if self.combo_map.currentText() == "Continuum line":
-            ln, ls, rs = self._continuum_bands()
-            for (lo, hi), rgba in ((ln, (232, 89, 12, 45)),      # line = orange
-                                   (ls, (77, 171, 247, 40)),     # shoulders = blue
-                                   (rs, (77, 171, 247, 40))):
-                reg = pg.LinearRegionItem([lo, hi], movable=False,
-                                          brush=pg.mkBrush(*rgba), pen=pg.mkPen(None))
-                reg.setZValue(-10)
-                self.spec.addItem(reg)
         # selected pixel spectra (one dashed trace per clicked pixel, coloured to
         # match its interferogram in the Interferogram tab)
         _, h, w = cube.shape
