@@ -59,7 +59,6 @@ the lock-in measurement and need `scipy` / `pandas` / `Pillow`:
   ui/measure_kspace.py    HyperViewer + .npz loading (the viewer imports it)
   instruments/            analysis.py calibration.py dsp.py hyperspectral.py
                           rgb_response.py walkoff.py subtwinslv.py twins_stage.py
-  docs/CONTINUUM_SUBTRACTION.md
 ```
 
 ## Measurement
