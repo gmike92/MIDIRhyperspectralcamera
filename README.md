@@ -33,8 +33,8 @@ controllers, can be scanned to acquire a hypercube at every (Z, angle) point.
   spectral cube, motor-nonlinearity calibrated, auto-saved per position.
 - **Z-scan** and **angle-scan**, each specified as up to three enable-able
   **zones** (independent spacing), acquired as a nested **Z × angle grid**.
-- Built-in **HyperViewer**: λ-scrub / peak-λ / peak-intensity / SAM /
-  **continuum-line** maps, per-pixel spectra, colormaps.
+- Built-in **HyperViewer**: λ-scrub / peak-λ / peak-intensity / SAM maps,
+  per-pixel spectra, colormaps.
 
 **Analysis**
 - A standalone Z-series analyzer (`analysis_app.py`) and a lightweight cube
@@ -67,13 +67,11 @@ gui/
   Twins/ASRC calibration/ parameters_{cal,int}.txt  spectral + motor calibration
   analysis_app.py       standalone Z-series hyperspectral analyzer
   view_hyperspectral.py standalone cube viewer
-  docs/                 ACQUISITION_APP.md (architecture) + CONTINUUM_SUBTRACTION.md
+  docs/                 ACQUISITION_APP.md (architecture)
 ```
 
 See **[docs/ACQUISITION_APP.md](docs/ACQUISITION_APP.md)** for a full technical
-walk-through of the architecture, and
-**[docs/CONTINUUM_SUBTRACTION.md](docs/CONTINUUM_SUBTRACTION.md)** for the
-per-pixel continuum-subtraction method used to isolate the resonant line image.
+walk-through of the architecture.
 
 ## Setup (one time)
 
