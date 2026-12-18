@@ -113,33 +113,6 @@ def spectral_derivative(cube, wavelengths, order=1):
     return d
 
 
-def continuum_line_image(cube, wavelengths, line, left, right):
-    """Per-pixel continuum-subtracted line image (see CONTINUUM_SUBTRACTION.md).
-
-    Estimates the local continuum UNDER a narrow emission line from two "shoulder"
-    bands, subtracts that linear baseline across the line band, and averages the
-    residual -> (h, w) line-emission map. This removes a smooth broadband (thermal)
-    continuum and isolates the resonant line structure.
-
-    `line`, `left`, `right` are (lo, hi) wavelength bands in the SAME units as
-    `wavelengths`. Returns None if any band contains no samples (out of range).
-    """
-    cube = np.asarray(cube, dtype=float)
-    wl = np.asarray(wavelengths, dtype=float)
-    lm = (wl >= line[0]) & (wl <= line[1])           # line band
-    lsh = (wl >= left[0]) & (wl <= left[1])          # left shoulder
-    rsh = (wl >= right[0]) & (wl <= right[1])        # right shoulder
-    if not (lm.any() and lsh.any() and rsh.any()):
-        return None
-    wl_l, wl_r = wl[lsh].mean(), wl[rsh].mean()
-    b_L = cube[lsh].mean(axis=0)                      # (h, w) continuum @ wl_l
-    b_R = cube[rsh].mean(axis=0)                      # (h, w) continuum @ wl_r
-    slope = (b_R - b_L) / (wl_r - wl_l + 1e-12)       # (h, w) baseline slope
-    wll = wl[lm]                                      # in-line wavelengths
-    baseline = b_L[None] + slope[None] * (wll[:, None, None] - wl_l)
-    return (cube[lm] - baseline).mean(axis=0)         # (h, w)
-
-
 def spectral_angle_map(cube, reference):
     """Spectral Angle Mapper: per-pixel angle (radians) between each spectrum
     and `reference` (n_freq,). 0 = identical spectral shape; larger = different.
