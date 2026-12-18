@@ -85,7 +85,7 @@ controllers, can be scanned to acquire a hypercube at every (Z, angle) point.
   `<stamp>.<filename>_<tag>[_r<k>].npz` with the lock-in plate tags (`_none`,
   `_6mm`, ..., `_6_13_19mm`) and `_r1`, `_r2`, ... when there are several ranges.
 - **HyperViewer** (`view_hyperspectral.py`): λ-scrub / peak-λ / peak-intensity /
-  SAM / **continuum-line** maps, per-pixel spectra, colormaps, for saved cubes.
+  SAM maps, per-pixel spectra, colormaps, for saved cubes.
 
 **Analysis**
 - A standalone Z-series analyzer (`analysis_app.py`) and a lightweight cube
@@ -124,13 +124,11 @@ controllers, can be scanned to acquire a hypercube at every (Z, angle) point.
   Twins/ASRC calibration/ parameters_{cal,int}.txt  spectral + motor calibration
   analysis_app.py       standalone Z-series hyperspectral analyzer
   view_hyperspectral.py standalone cube viewer
-  docs/                 ACQUISITION_APP.md (architecture) + CONTINUUM_SUBTRACTION.md
+  docs/                 ACQUISITION_APP.md (architecture)
 ```
 
 See **[docs/ACQUISITION_APP.md](docs/ACQUISITION_APP.md)** for a full technical
-walk-through of the architecture, and
-**[docs/CONTINUUM_SUBTRACTION.md](docs/CONTINUUM_SUBTRACTION.md)** for the
-per-pixel continuum-subtraction method used to isolate the resonant line image.
+walk-through of the architecture.
 
 ## Setup (one time)
 Clone this branch folder. 
