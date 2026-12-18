@@ -100,7 +100,6 @@ class HyperViewer(QWidget):
         self.z_values = []       # list of z (mm) or None
         self.sat_masks = []      # list of (h, w) bool or None
         self.sel_px = None       # (row, col) in ROI
-        self._cont_regions = []  # shaded band overlays on the spectrum plot
         # Lazy mode: a callable z_index -> cube, used for big Z-series files so
         # only the current position's cube is held in RAM.
         self.cube_loader = None
@@ -127,14 +126,10 @@ class HyperViewer(QWidget):
         ctl = QHBoxLayout()
         self.combo_map = QComboBox()
         self.combo_map.addItems(["λ scrub", "Peak λ", "Peak intensity",
-                                 "SAM (selected px)", "Continuum line"])
+                                 "SAM (selected px)"])
         self.combo_map.setToolTip("λ scrub: spatial map at each wavelength.\n"
                                   "Peak λ/intensity: per-pixel spectral peak.\n"
-                                  "SAM: spectral-angle distance to the selected pixel.\n"
-                                  "Continuum line: per-pixel line emission with the\n"
-                                  "  broadband (thermal) continuum subtracted -- a linear\n"
-                                  "  baseline from two shoulder bands is removed under the\n"
-                                  "  line band (see CONTINUUM_SUBTRACTION.md).")
+                                  "SAM: spectral-angle distance to the selected pixel.")
         self.combo_map.currentTextChanged.connect(self._refresh_map)
         ctl.addWidget(QLabel("Map:")); ctl.addWidget(self.combo_map, 1)
         self.combo_deriv = QComboBox()
@@ -148,27 +143,6 @@ class HyperViewer(QWidget):
         self.combo_cmap.currentTextChanged.connect(self._apply_cmap)
         ctl.addWidget(QLabel("Colors:")); ctl.addWidget(self.combo_cmap, 1)
         left.addLayout(ctl)
-
-        # Continuum-line bands (line + two shoulders, µm). Only relevant/visible
-        # when Map = "Continuum line"; a linear continuum estimated from the two
-        # shoulders is subtracted under the line band, per pixel.
-        def _band(lo, hi):
-            a = QDoubleSpinBox(); b = QDoubleSpinBox()
-            for s, v in ((a, lo), (b, hi)):
-                s.setDecimals(3); s.setRange(0.1, 100.0); s.setSuffix(" µm")
-                s.setSingleStep(0.005); s.setValue(v)
-                s.valueChanged.connect(self._on_continuum_changed)
-            return a, b
-        self.cont_row_w = QWidget()
-        crow = QHBoxLayout(self.cont_row_w); crow.setContentsMargins(0, 0, 0, 0)
-        self.spin_line0, self.spin_line1 = _band(3.965, 4.050)
-        self.spin_lsh0, self.spin_lsh1 = _band(3.900, 3.955)
-        self.spin_rsh0, self.spin_rsh1 = _band(4.060, 4.120)
-        crow.addWidget(QLabel("Line")); crow.addWidget(self.spin_line0); crow.addWidget(self.spin_line1)
-        crow.addWidget(QLabel("L")); crow.addWidget(self.spin_lsh0); crow.addWidget(self.spin_lsh1)
-        crow.addWidget(QLabel("R")); crow.addWidget(self.spin_rsh0); crow.addWidget(self.spin_rsh1)
-        self.cont_row_w.setVisible(False)
-        left.addWidget(self.cont_row_w)
 
         # Remember the colormap choice across sessions (and in the standalone viewer).
         self._cmap_settings = QtCore.QSettings("MIR_CAMERA", "HyperViewer")
@@ -308,8 +282,6 @@ class HyperViewer(QWidget):
         if cube is None:
             return
         mode = self.combo_map.currentText()
-        self.cont_row_w.setVisible(mode == "Continuum line")
-        self._update_continuum_overlay()
         if mode == "λ scrub":
             # cube is (n_freq, h, w); axis 0 = wavelength, driven by our slider.
             self.map_view.setImage(cube, xvals=self.wavelengths, autoLevels=True)
@@ -324,13 +296,6 @@ class HyperViewer(QWidget):
             img = A.peak_wavelength_map(cube, self.wavelengths)
         elif mode == "Peak intensity":
             img = A.peak_intensity_map(cube)
-        elif mode == "Continuum line":
-            ln, ls, rs = self._continuum_bands()
-            img = A.continuum_line_image(cube, self.wavelengths, ln, ls, rs)
-            if img is None:
-                self.wl_slider.setEnabled(False)
-                self.lbl_wl_val.setText("bands out of range")
-                return
         else:  # SAM
             img = A.spectral_angle_map(cube, self._reference_spectrum(cube))
         img = np.asarray(img, dtype=float)
@@ -341,34 +306,6 @@ class HyperViewer(QWidget):
         # No wavelength axis on a 2-D map -> the slider doesn't apply.
         self.wl_slider.setEnabled(False)
         self.lbl_wl_val.setText(f"{mode} map")
-
-    def _continuum_bands(self):
-        """(line, left_shoulder, right_shoulder) bands (µm), each (lo, hi)."""
-        return (tuple(sorted((self.spin_line0.value(), self.spin_line1.value()))),
-                tuple(sorted((self.spin_lsh0.value(), self.spin_lsh1.value()))),
-                tuple(sorted((self.spin_rsh0.value(), self.spin_rsh1.value()))))
-
-    def _on_continuum_changed(self, *args) -> None:
-        if self.combo_map.currentText() == "Continuum line":
-            self._refresh_map()
-
-    def _update_continuum_overlay(self) -> None:
-        """Shade the line + shoulder bands on the pixel spectrum plot so they can
-        be positioned on the resonance / clean continuum. Cleared in other modes."""
-        for reg in self._cont_regions:
-            self.spec_plot.removeItem(reg)
-        self._cont_regions = []
-        if self.combo_map.currentText() != "Continuum line":
-            return
-        ln, ls, rs = self._continuum_bands()
-        for (lo, hi), rgba in ((ln, (232, 89, 12, 45)),      # line = orange
-                               (ls, (77, 171, 247, 40)),     # shoulders = blue
-                               (rs, (77, 171, 247, 40))):
-            reg = pg.LinearRegionItem([lo, hi], movable=False,
-                                      brush=pg.mkBrush(*rgba), pen=pg.mkPen(None))
-            reg.setZValue(-10)
-            self.spec_plot.addItem(reg)
-            self._cont_regions.append(reg)
 
     def _on_z_changed(self, idx: int) -> None:
         # In lazy mode self.cubes is empty -> count by z_values instead.
